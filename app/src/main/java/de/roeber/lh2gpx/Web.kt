@@ -10,7 +10,19 @@ import javax.net.ssl.HttpsURLConnection
 import org.json.*
 
 @Suppress("DEPRECATION")
-class Web(context: Context) {
+class Web(private val context: Context) {
+    companion object { val working = kotlinx.coroutines.flow.MutableStateFlow(false) }
+    var wifiOnly: Boolean
+        get() = store.getBoolean("wifiOnly", true)
+        set(value) { store.edit().putBoolean("wifiOnly", value).apply() }
+
+    private fun checkNetwork() {
+        if (!wifiOnly) return
+        val network = checkNotNull(context.getSystemService(android.net.ConnectivityManager::class.java))
+        if (network.getNetworkCapabilities(network.activeNetwork)
+            ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) != true) throw WifiRequired()
+    }
+
     private val store = EncryptedSharedPreferences.create(context, "device",
         MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
@@ -24,49 +36,81 @@ class Web(context: Context) {
         check(store.edit().remove("key").putString("workspace", UUID.randomUUID().toString()).commit())
     }
 
-    private fun send(path: String, body: JSONObject, claim: Boolean = false, token: String? = null): JSONObject {
+    private fun request(path: String, method: String, token: String?, body: JSONObject? = null): String {
+        if (token != null) {
+            check(store.getString("key", null) == token)
+            checkNetwork()
+        }
         val conn = URL("$ORIGIN/api/v1/$path").openConnection() as HttpsURLConnection
         try {
             conn.instanceFollowRedirects = false
             conn.connectTimeout = 15000
             conn.readTimeout = 30000
-            conn.requestMethod = if (claim) "POST" else "PUT"
+            conn.requestMethod = method
+            conn.useCaches = false
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Origin", ORIGIN)
             conn.setRequestProperty("X-Web1", "1")
-            if (!claim) conn.setRequestProperty("Authorization", "Bearer " + checkNotNull(token))
-            conn.doOutput = true
-            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (token != null) conn.setRequestProperty("Authorization", "Bearer " + checkNotNull(token))
+            if (body != null) {
+                conn.doOutput = true
+                conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            }
             if (conn.responseCode !in 200..299) throw WebError(conn.responseCode)
-            return JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            return conn.inputStream.bufferedReader().use { it.readText() }
         } finally { conn.disconnect() }
     }
 
     fun pair(raw: String) {
         check(!linked())
-        val result = send("devices/claim", JSONObject().put("code", requireNotNull(pairingCode(raw)))
-            .put("name", "LH2GPX Android"), true)
+        val result = JSONObject(request("devices/claim", "POST", null, JSONObject().put("code", requireNotNull(pairingCode(raw)))
+            .put("name", "LH2GPX Android")))
         val token = result.getString("token")
         check(token.matches(Regex("[A-Za-z0-9_-]{43}")))
         check(store.edit().putString("key", token).commit())
+    }
+
+    fun sync(owner: String, full: Boolean = false, change: Change? = null): String {
+        check(workspace() == owner)
+        val token = checkNotNull(store.getString("key", null))
+        checkNetwork()
+        Mirror(context, owner).use { db ->
+            if (change != null) {
+                db.invalidate(false)
+                request("sync/" + change.path, change.method, token, change.body)
+            }
+            db.refresh(full, { JSONObject(request(it, "GET", token)) }, { JSONArray(request(it, "GET", token)) })
+            return "Abgeglichen · ${db.tracks().size} Strecken · ${db.items("photo").size} Fotos · ${db.items("zone").size} Privatzonen"
+        }
     }
 
     fun upload(id: String, fixes: List<Fix>, owner: String): Int {
         check(workspace() == owner)
         val token = checkNotNull(store.getString("key", null))
         var count = 0
-        fixes.chunked(1000).forEachIndexed { index, batch ->
+        require(fixes.none { it.position != null })
+        val checkpoint = "upload:$owner:$id"
+        val start = store.getInt(checkpoint, 0)
+        require(start in 0..fixes.size)
+        for (offset in start until fixes.size step 1000) {
+            val end = minOf(offset + 1000, fixes.size)
+            val batch = fixes.subList(offset, end)
             val points = JSONArray()
             batch.forEach { fix ->
                 points.put(JSONObject().put("lat", fix.lat).put("lon", fix.lon)
                     .put("time", Instant.ofEpochMilli(fix.time).toString()))
             }
             check(workspace() == owner && store.getString("key", null) == token)
-            val response = send("sync/tracks/$id", JSONObject().put("start", index * 1000)
-                .put("points", points), token = token)
+            val response = JSONObject(request("sync/tracks/$id", "PUT", token, JSONObject().put("start", offset)
+                .put("points", points)))
             count += response.getInt("stored")
+            check(store.edit().putInt(checkpoint, end).commit())
         }
+        check(store.edit().remove(checkpoint).commit())
         return count
     }
 }
 class WebError(val status: Int) : Exception()
+
+class WifiRequired : Exception()
+data class Change(val method: String, val path: String, val body: JSONObject? = null)

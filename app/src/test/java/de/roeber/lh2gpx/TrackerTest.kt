@@ -32,4 +32,20 @@ class TrackerTest {
         assertNull(pairingCode("https://example.org/pair#$code"))
         assertNull(pairingCode(code + "0"))
     }
+    @Test fun neverBridgeHiddenPointsOrSegments() {
+        val a = point.copy(position = Position(0, 7))
+        val b = a.copy(lon = 1.0, position = Position(0, 8))
+        assertEquals(111195.0, trackDistance(listOf(a, b)), 1.0)
+        assertEquals(0.0, trackDistance(listOf(a, b.copy(position = Position(0, 9)))), 0.0)
+        assertEquals(0.0, trackDistance(listOf(a, b.copy(position = Position(1, 8)))), 0.0)
+    }
+
+    @Test fun feedMustAdvance() {
+        val cursor = "123.zone.00000000-0000-0000-0000-000000000001"
+        assertEquals(cursor, nextCursor("", cursor, true))
+        assertEquals(cursor, nextCursor(cursor, cursor, false))
+        assertTrue(runCatching { nextCursor(cursor, cursor, true) }.isFailure)
+        assertTrue(runCatching { nextCursor(cursor, "", false) }.isFailure)
+        assertTrue(runCatching { nextCursor("", "x&limit=1", true) }.isFailure)
+    }
 }
