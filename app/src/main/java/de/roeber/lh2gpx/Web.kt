@@ -273,11 +273,12 @@ class Web(private val appContext: Context) {
         val zones = linkedMapOf<String, PrivacyZone>()
         val photos = linkedMapOf<String, WebPhoto>()
         val tracks = linkedSetOf<String>()
-        var after = "0"
+        var after = ""
         var guardPages = 0
         while (guardPages++ < 30) {
-            val encAfter = URLEncoder.encode(after, "UTF-8")
-            val json = request(method = "GET", path = "sync/changes?after=$encAfter&limit=500", auth = true)
+            val path = if (after.isEmpty()) "sync/changes?limit=500"
+            else "sync/changes?after=${URLEncoder.encode(after, "UTF-8")}&limit=500"
+            val json = request(method = "GET", path = path, auth = true)
             val changes = json.optJSONArray("changes") ?: JSONArray()
             for (i in 0 until changes.length()) {
                 val item = changes.getJSONObject(i)
@@ -383,18 +384,15 @@ class Web(private val appContext: Context) {
             if (conn.responseCode !in 200..299) throw WebError(conn.responseCode)
             val text = conn.inputStream.bufferedReader().use { it.readText() }
             val out = mutableListOf<Fix>()
-            for (line in text.lineSequence()) {
-                val trimmed = line.trim()
-                if (trimmed.isEmpty()) continue
-                runCatching {
-                    val arr = JSONArray(trimmed)
-                    if (arr.length() >= 3) {
-                        val lat = arr.getDouble(0)
-                        val lon = arr.getDouble(1)
-                        val ts = Instant.parse(arr.getString(2)).toEpochMilli()
-                        val alt = if (arr.length() >= 4 && !arr.isNull(3)) arr.optDouble(3) else null
-                        out.add(Fix(ts, lat, lon, 10f, alt))
-                    }
+            val rows = JSONArray(text)
+            for (i in 0 until rows.length()) {
+                val arr = rows.optJSONArray(i) ?: continue
+                if (arr.length() >= 5) {
+                    val ts = arr.getDouble(2).toLong()
+                    val lat = arr.getDouble(3)
+                    val lon = arr.getDouble(4)
+                    val alt = if (arr.length() >= 6 && !arr.isNull(5)) arr.optDouble(5) else null
+                    out.add(Fix(ts, lat, lon, 10f, alt))
                 }
             }
             return out
