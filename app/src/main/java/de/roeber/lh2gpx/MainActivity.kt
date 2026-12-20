@@ -60,6 +60,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -152,7 +153,9 @@ class MainActivity : ComponentActivity() {
         var selection by rememberSaveable { mutableStateOf<String?>(null) }
         val active by Recorder.active.collectAsState()
         val message by Recorder.message.collectAsState()
+        val liveStatus by Recorder.liveStatus.collectAsState()
         val revision by Recorder.version.collectAsState()
+        val scope = rememberCoroutineScope()
         val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             startRecording(Profile.entries[mode])
         }
@@ -162,23 +165,66 @@ class MainActivity : ComponentActivity() {
         var current by remember { mutableStateOf<String?>(null) }
         var owner by remember { mutableStateOf("") }
         var linked by remember { mutableStateOf(false) }
+        var zones by remember { mutableStateOf(emptyList<PrivacyZone>()) }
+        var wlanOnly by remember { mutableStateOf(false) }
+        var liveSend by remember { mutableStateOf(false) }
+        var statsYear by rememberSaveable { mutableIntStateOf(0) }
+        var webStats by remember { mutableStateOf<WebStatsSummary?>(null) }
+        var webStatsLoading by remember { mutableStateOf(false) }
+        var webStatsError by remember { mutableStateOf<String?>(null) }
+
+        fun loadWebStats(year: Int) {
+            if (!linked) return
+            webStatsLoading = true
+            webStatsError = null
+            scope.launch {
+                try {
+                    val data = withContext(Dispatchers.IO) {
+                        val w = Web(applicationContext)
+                        if (w.wlanOnly() && !w.isWifiConnected()) throw IllegalStateException("Nur im WLAN aktiviert.")
+                        w.fetchStats(year)
+                    }
+                    webStats = data
+                } catch (e: WebError) {
+                    webStatsError = formatApiError(e.status)
+                } catch (e: Exception) {
+                    webStatsError = e.message ?: "Webkonto-Statistik konnte nicht geladen werden."
+                }
+                webStatsLoading = false
+            }
+        }
 
         LaunchedEffect(revision, selection, tab) {
             val result = withContext(Dispatchers.IO) {
                 val web = runCatching { Web(applicationContext) }.getOrNull() ?: return@withContext null
                 val namespace = web.workspace()
                 val isLinked = web.linked()
+                val savedZ = web.savedZones()
+                val wOnly = web.wlanOnly()
+                val lSend = web.liveSendEnabled()
                 Tracks(applicationContext, namespace).use { db ->
                     val all = db.list()
                     val id = if (tab == 0) all.firstOrNull() else selection?.takeIf { it in all } ?: all.firstOrNull()
-                    Triple(namespace to isLinked, all, id to id?.let { db.read(it) }.orEmpty())
+                    arrayOf(namespace, isLinked, all, id, id?.let { db.read(it) }.orEmpty(), savedZ, wOnly, lSend)
                 }
             }
-            owner = result?.first?.first.orEmpty()
-            linked = result?.first?.second == true
-            list = result?.second.orEmpty()
-            current = result?.third?.first
-            fixes = result?.third?.second.orEmpty()
+            if (result != null) {
+                owner = result[0] as String
+                linked = result[1] as Boolean
+                @Suppress("UNCHECKED_CAST")
+                list = result[2] as List<String>
+                current = result[3] as String?
+                @Suppress("UNCHECKED_CAST")
+                fixes = result[4] as List<Fix>
+                @Suppress("UNCHECKED_CAST")
+                zones = result[5] as List<PrivacyZone>
+                wlanOnly = result[6] as Boolean
+                liveSend = result[7] as Boolean
+            }
+        }
+
+        LaunchedEffect(tab, linked, statsYear) {
+            if (tab == 2 && linked) loadWebStats(statsYear)
         }
 
         val distance = remember(fixes) { fixes.zipWithNext { a, b -> a.distance(b) }.sum() }
@@ -251,6 +297,27 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                if (liveStatus.isNotEmpty() || webStatsLoading) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (webStatsLoading) "Synchronisiere Webkonto …" else liveStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+
                 when (tab) {
                     0 -> RecordingTab(
                         active = active,
@@ -289,7 +356,14 @@ class MainActivity : ComponentActivity() {
                         onSelect = { selection = it },
                         fixes = fixes,
                         distance = distance,
-                        durationSec = durationSec
+                        durationSec = durationSec,
+                        linked = linked,
+                        statsYear = statsYear,
+                        onStatsYearChange = { statsYear = it },
+                        webStats = webStats,
+                        webStatsLoading = webStatsLoading,
+                        webStatsError = webStatsError,
+                        onRetryWebStats = { loadWebStats(statsYear) }
                     )
 
                     3 -> AccountTab(
@@ -298,7 +372,19 @@ class MainActivity : ComponentActivity() {
                         fixes = fixes,
                         active = active,
                         linked = linked,
+                        zones = zones,
+                        wlanOnly = wlanOnly,
+                        liveSend = liveSend,
                         onLinkedChange = { linked = it },
+                        onZonesUpdated = { zones = it },
+                        onWlanOnlyChange = { v ->
+                            wlanOnly = v
+                            Web(applicationContext).setWlanOnly(v)
+                        },
+                        onLiveSendChange = { v ->
+                            liveSend = v
+                            Web(applicationContext).setLiveSendEnabled(v)
+                        },
                         themeMode = themeMode,
                         onThemeChange = onThemeChange,
                         onCleared = { selection = null },
@@ -525,8 +611,91 @@ class MainActivity : ComponentActivity() {
         onSelect: (String) -> Unit,
         fixes: List<Fix>,
         distance: Double,
-        durationSec: Long
+        durationSec: Long,
+        linked: Boolean,
+        statsYear: Int,
+        onStatsYearChange: (Int) -> Unit,
+        webStats: WebStatsSummary?,
+        webStatsLoading: Boolean,
+        webStatsError: String?,
+        onRetryWebStats: () -> Unit
     ) {
+        var showWeb by rememberSaveable { mutableStateOf(false) }
+        if (linked) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    modifier = Modifier.weight(1f),
+                    selected = !showWeb,
+                    onClick = { showWeb = false },
+                    label = { Text("Lokal") }
+                )
+                FilterChip(
+                    modifier = Modifier.weight(1f),
+                    selected = showWeb,
+                    onClick = { showWeb = true },
+                    label = { Text("Webkonto") }
+                )
+            }
+        }
+        if (linked && showWeb) {
+            val years = listOf(0) + (webStats?.years.orEmpty())
+            if (years.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    years.forEach { y ->
+                        FilterChip(
+                            selected = statsYear == y,
+                            onClick = { onStatsYearChange(y) },
+                            label = { Text(if (y == 0) "Gesamt" else y.toString()) }
+                        )
+                    }
+                }
+            }
+            if (webStatsLoading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            if (webStatsError != null) {
+                GelaendeCard(title = "Abruf fehlgeschlagen", subtitle = webStatsError) {
+                    Button(onClick = onRetryWebStats) { Text("Erneut laden") }
+                }
+                return
+            }
+            val ws = webStats
+            if (ws == null) {
+                EmptyStateCard(
+                    title = "Webkonto-Statistik",
+                    description = "Tippe auf „Erneut laden“, um deine Statistik vom Webkonto abzurufen."
+                )
+                Button(modifier = Modifier.fillMaxWidth(), onClick = onRetryWebStats) { Text("Jetzt laden") }
+                return
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                KpiTile(Modifier.weight(1f), "Strecke", formatDistance(ws.metres.toDouble()))
+                KpiTile(Modifier.weight(1f), "Aktive Tage", ws.activeDays.toString())
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                KpiTile(Modifier.weight(1f), "Aufstieg", "${ws.climb} m")
+                KpiTile(Modifier.weight(1f), "Strecken", ws.tracks.toString())
+            }
+            GelaendeCard(
+                title = if (ws.year == 0) "Webkonto · Gesamt" else "Webkonto · ${ws.year}",
+                subtitle = "Synchronisiert von $ORIGIN"
+            ) {
+                DetailRow("GPS-Punkte", ws.points.toString())
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                DetailRow("Dauer unterwegs", formatDuration(ws.seconds))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                DetailRow("Fotos", ws.photos.toString())
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                DetailRow("Längste Serie", "${ws.streak} Tage")
+            }
+            return
+        }
+
         TrackSelectorRow(list, current, onSelect)
         if (fixes.isEmpty()) {
             EmptyStateCard(
@@ -575,7 +744,13 @@ class MainActivity : ComponentActivity() {
         fixes: List<Fix>,
         active: Boolean,
         linked: Boolean,
+        zones: List<PrivacyZone>,
+        wlanOnly: Boolean,
+        liveSend: Boolean,
         onLinkedChange: (Boolean) -> Unit,
+        onZonesUpdated: (List<PrivacyZone>) -> Unit,
+        onWlanOnlyChange: (Boolean) -> Unit,
+        onLiveSendChange: (Boolean) -> Unit,
         themeMode: ThemeMode,
         onThemeChange: (ThemeMode) -> Unit,
         onCleared: () -> Unit,
@@ -600,11 +775,7 @@ class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.IO) { block() }
                 } catch (error: WebError) {
                     isError = true
-                    when (error.status) {
-                        401, 403 -> "HTTP ${error.status} · Bitte prüfe Code und Gerätefreigabe im Webkonto."
-                        429 -> "Zu viele Anfragen (HTTP 429) · Bitte kurz warten."
-                        else -> "Serverfehler (HTTP ${error.status})"
-                    }
+                    formatApiError(error.status)
                 } catch (_: Exception) {
                     isError = true
                     "Verbindung zu lh2gpx.devroeber.de fehlgeschlagen."
@@ -661,6 +832,45 @@ class MainActivity : ComponentActivity() {
                         if (id == null || fixes.isEmpty()) "Keine lokale Strecke zum Hochladen"
                         else "Aktuelle Strecke hochladen (${fixes.size} Punkte)"
                     )
+                }
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                    onClick = {
+                        runTask {
+                            val w = Web(applicationContext)
+                            if (w.wlanOnly() && !w.isWifiConnected()) {
+                                throw IllegalStateException("Sync nur im WLAN aktiviert.")
+                            }
+                            val syncedZones = w.syncZones()
+                            withContext(Dispatchers.Main) { onZonesUpdated(syncedZones) }
+                            "Abgleich erfolgreich · ${syncedZones.size} Privatzonen synchronisiert."
+                        }
+                    }
+                ) {
+                    Text("Privatzonen & Webkonto synchronisieren (${zones.size})")
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Live-Standort senden", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Sendet Position, Genauigkeit & Akku während der Aufnahme.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = liveSend, onCheckedChange = onLiveSendChange)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Sync & Live nur im WLAN", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Kein Datenabgleich über Mobilfunk.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = wlanOnly, onCheckedChange = onWlanOnlyChange)
                 }
                 OutlinedButton(
                     modifier = Modifier.fillMaxWidth(),
@@ -739,7 +949,28 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Lokale Strecke löschen
+        // Lokaler GPX-Export & Löschen
+        if (id != null && fixes.isNotEmpty()) {
+            GelaendeCard(
+                title = "GPX-Export",
+                subtitle = if (zones.isEmpty()) "Exportiert die ausgewählte Strecke als GPX 1.1."
+                else "Privatzonen-Schutz aktiv (${zones.size} Zonen werden ausgeblendet)."
+            ) {
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy && !active,
+                    onClick = {
+                        val ok = GpxExport.shareGpx(this@MainActivity, id, fixes, zones)
+                        if (!ok) {
+                            isError = true
+                            status = "Alle Punkte liegen innerhalb deiner Privatzonen – nichts zu exportieren."
+                        }
+                    }
+                ) {
+                    Text("Aktuelle Strecke als GPX teilen")
+                }
+            }
+        }
         if (id != null && !active) {
             OutlinedButton(
                 modifier = Modifier.fillMaxWidth(),

@@ -1,51 +1,129 @@
 package de.roeber.lh2gpx
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.net.URL
+import java.net.URLEncoder
 import java.time.Instant
+import java.util.TimeZone
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 import org.json.*
 
 @Suppress("DEPRECATION")
-class Web(context: Context) {
-    private val store = EncryptedSharedPreferences.create(context, "device",
-        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+class Web(private val appContext: Context) {
+    private val store = EncryptedSharedPreferences.create(
+        appContext,
+        "device",
+        MasterKey.Builder(appContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+    )
 
     fun linked() = store.contains("key")
     // Keep the existing local database through the first pairing. Never reuse
     // a disconnected namespace for a new account, even after a process restart.
     fun workspace() = checkNotNull(store.getString("workspace", "initial"))
-    fun forget() {
-        check(store.edit().remove("key").putString("workspace", UUID.randomUUID().toString()).commit())
+
+    fun wlanOnly(): Boolean = store.getBoolean("wlan_only", false)
+    fun setWlanOnly(enabled: Boolean) {
+        store.edit().putBoolean("wlan_only", enabled).apply()
     }
 
-    private fun send(path: String, body: JSONObject, claim: Boolean = false, token: String? = null): JSONObject {
+    fun liveSendEnabled(): Boolean = store.getBoolean("live_send", false)
+    fun setLiveSendEnabled(enabled: Boolean) {
+        store.edit().putBoolean("live_send", enabled).apply()
+    }
+
+    fun lastSyncMs(): Long = store.getLong("last_sync_ms", 0L)
+
+    fun savedZones(): List<PrivacyZone> {
+        val raw = store.getString("zones_json", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(PrivacyZone(o.getString("id"), o.getDouble("lat"), o.getDouble("lon"), o.getDouble("radius")))
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveZones(zones: List<PrivacyZone>) {
+        val arr = JSONArray()
+        for (z in zones) {
+            arr.put(JSONObject().put("id", z.id).put("lat", z.lat).put("lon", z.lon).put("radius", z.radiusMetres))
+        }
+        store.edit().putString("zones_json", arr.toString()).putLong("last_sync_ms", System.currentTimeMillis()).apply()
+    }
+
+    fun isWifiConnected(): Boolean {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return true
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    fun forget() {
+        check(
+            store.edit()
+                .remove("key")
+                .remove("zones_json")
+                .remove("last_sync_ms")
+                .putBoolean("live_send", false)
+                .putString("workspace", UUID.randomUUID().toString())
+                .commit()
+        )
+    }
+
+    private fun request(
+        method: String,
+        path: String,
+        body: JSONObject? = null,
+        auth: Boolean = true,
+        tokenOverride: String? = null
+    ): JSONObject {
         val conn = URL("$ORIGIN/api/v1/$path").openConnection() as HttpsURLConnection
         try {
             conn.instanceFollowRedirects = false
             conn.connectTimeout = 15000
             conn.readTimeout = 30000
-            conn.requestMethod = if (claim) "POST" else "PUT"
-            conn.setRequestProperty("Content-Type", "application/json")
+            conn.requestMethod = method
             conn.setRequestProperty("Origin", ORIGIN)
             conn.setRequestProperty("X-Web1", "1")
-            if (!claim) conn.setRequestProperty("Authorization", "Bearer " + checkNotNull(token))
-            conn.doOutput = true
-            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (auth) {
+                val tok = tokenOverride ?: checkNotNull(store.getString("key", null))
+                conn.setRequestProperty("Authorization", "Bearer $tok")
+            }
+            if (body != null) {
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.doOutput = true
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
             if (conn.responseCode !in 200..299) throw WebError(conn.responseCode)
-            return JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-        } finally { conn.disconnect() }
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            return if (text.isBlank()) JSONObject() else JSONObject(text)
+        } finally {
+            conn.disconnect()
+        }
     }
 
     fun pair(raw: String) {
         check(!linked())
-        val result = send("devices/claim", JSONObject().put("code", requireNotNull(pairingCode(raw)))
-            .put("name", "LH2GPX Android"), true)
+        val result = request(
+            method = "POST",
+            path = "devices/claim",
+            body = JSONObject()
+                .put("code", requireNotNull(pairingCode(raw)))
+                .put("name", "LH2GPX Android"),
+            auth = false
+        )
         val token = result.getString("token")
         check(token.matches(Regex("[A-Za-z0-9_-]{43}")))
         check(store.edit().putString("key", token).commit())
@@ -64,16 +142,107 @@ class Web(context: Context) {
         batches.forEachIndexed { index, batch ->
             val points = JSONArray()
             batch.forEach { fix ->
-                points.put(JSONObject().put("lat", fix.lat).put("lon", fix.lon)
-                    .put("time", Instant.ofEpochMilli(fix.time).toString()))
+                val obj = JSONObject()
+                    .put("lat", fix.lat)
+                    .put("lon", fix.lon)
+                    .put("time", Instant.ofEpochMilli(fix.time).toString())
+                fix.altitude?.let { if (it.isFinite()) obj.put("altitude", it) }
+                points.put(obj)
             }
             check(workspace() == owner && store.getString("key", null) == token)
-            val response = send("sync/tracks/$id", JSONObject().put("start", index * 1000)
-                .put("points", points), token = token)
-            count += response.getInt("stored")
+            val response = request(
+                method = "PUT",
+                path = "sync/tracks/$id",
+                body = JSONObject().put("start", index * 1000).put("points", points),
+                auth = true,
+                tokenOverride = token
+            )
+            count += response.optInt("stored", batch.size)
             onProgress(index + 1, batches.size)
         }
         return count
     }
+
+    fun sendLive(fixes: List<Fix>, batteryPercent: Int?): Int {
+        if (fixes.isEmpty() || !linked()) return 0
+        var sent = 0
+        for (chunk in fixes.chunked(256)) {
+            val arr = JSONArray()
+            for (fix in chunk) {
+                val obj = JSONObject()
+                    .put("lat", fix.lat)
+                    .put("lon", fix.lon)
+                    .put("time", Instant.ofEpochMilli(fix.time).toString())
+                    .put("accuracy_m", fix.accuracy.toDouble())
+                fix.altitude?.let { if (it.isFinite()) obj.put("altitude", it) }
+                arr.put(obj)
+            }
+            val body = JSONObject()
+                .put("batch", UUID.randomUUID().toString())
+                .put("consent", true)
+                .put("points", arr)
+            if (batteryPercent != null && batteryPercent in 0..100) {
+                body.put("battery_percent", batteryPercent)
+            }
+            request(method = "POST", path = "live/ingest", body = body, auth = true)
+            sent += chunk.size
+        }
+        return sent
+    }
+
+    fun fetchStats(year: Int = 0, tz: String = TimeZone.getDefault().id): WebStatsSummary {
+        val encTz = URLEncoder.encode(tz, "UTF-8")
+        val json = request(method = "GET", path = "sync/stats/$year?tz=$encTz", auth = true)
+        val yearsObj = json.optJSONObject("years")
+        val years = buildList {
+            if (yearsObj != null) {
+                val keys = yearsObj.keys()
+                while (keys.hasNext()) {
+                    keys.next().toIntOrNull()?.let { add(it) }
+                }
+            }
+        }.sortedDescending()
+        return WebStatsSummary(
+            year = json.optInt("year", year),
+            metres = json.optLong("metres", 0L),
+            seconds = json.optLong("seconds", 0L),
+            climb = json.optLong("climb", 0L),
+            points = json.optLong("points", 0L),
+            tracks = json.optInt("tracks", 0),
+            activeDays = json.optInt("active_days", 0),
+            photos = json.optInt("photos", 0),
+            streak = json.optInt("streak", 0),
+            years = years
+        )
+    }
+
+    fun syncZones(): List<PrivacyZone> {
+        val zones = linkedMapOf<String, PrivacyZone>()
+        var after = "0"
+        var guardPages = 0
+        while (guardPages++ < 25) {
+            val encAfter = URLEncoder.encode(after, "UTF-8")
+            val json = request(method = "GET", path = "sync/changes?after=$encAfter&limit=500", auth = true)
+            val changes = json.optJSONArray("changes") ?: JSONArray()
+            for (i in 0 until changes.length()) {
+                val item = changes.getJSONObject(i)
+                if (item.optString("kind") != "zone") continue
+                val id = item.optString("id")
+                if (item.optBoolean("deleted", false)) {
+                    zones.remove(id)
+                } else if (item.has("lat") && item.has("lon") && item.has("radius")) {
+                    zones[id] = PrivacyZone(id, item.getDouble("lat"), item.getDouble("lon"), item.getDouble("radius"))
+                }
+            }
+            val more = json.optBoolean("more", false)
+            val cursor = json.optString("cursor", "")
+            if (!more || cursor.isBlank() || cursor == after) break
+            after = cursor
+        }
+        val list = zones.values.toList()
+        saveZones(list)
+        return list
+    }
 }
-class WebError(val status: Int) : Exception()
+
+class WebError(val status: Int) : Exception("HTTP $status")
