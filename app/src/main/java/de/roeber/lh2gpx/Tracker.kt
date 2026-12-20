@@ -8,19 +8,44 @@ enum class Profile(val title: String, val seconds: Int, val metres: Float) {
     LIVE("Hochfrequenz", 5, 0f)
 }
 
-data class Fix(val time: Long, val lat: Double, val lon: Double, val accuracy: Float) {
+data class Fix(
+    val time: Long,
+    val lat: Double,
+    val lon: Double,
+    val accuracy: Float,
+    val altitude: Double? = null
+) {
     fun accepted(now: Long, previous: Fix?, profile: Profile) =
         lat in -90.0..90.0 && lon in -180.0..180.0 && accuracy in 0f..100f &&
             now - time in -5000L..60000L &&
             (previous == null || time - previous.time >= profile.seconds * 1000L)
 
-    fun distance(other: Fix): Double {
-        val a = sin(Math.toRadians(lat - other.lat) / 2).pow(2) +
-            cos(Math.toRadians(lat)) * cos(Math.toRadians(other.lat)) *
-            sin(Math.toRadians(lon - other.lon) / 2).pow(2)
-        return 12742000 * asin(sqrt(a.coerceIn(0.0, 1.0)))
-    }
+    fun distance(other: Fix): Double = haversineMetres(lat, lon, other.lat, other.lon)
 }
+
+fun haversineMetres(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val a = sin(Math.toRadians(lat1 - lat2) / 2).pow(2) +
+        cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+        sin(Math.toRadians(lon1 - lon2) / 2).pow(2)
+    return 12742000.0 * asin(sqrt(a.coerceIn(0.0, 1.0)))
+}
+
+data class PrivacyZone(val id: String, val lat: Double, val lon: Double, val radiusMetres: Double) {
+    fun contains(fix: Fix): Boolean = haversineMetres(lat, lon, fix.lat, fix.lon) <= radiusMetres
+}
+
+data class WebStatsSummary(
+    val year: Int,
+    val metres: Long,
+    val seconds: Long,
+    val climb: Long,
+    val points: Long,
+    val tracks: Int,
+    val activeDays: Int,
+    val photos: Int,
+    val streak: Int,
+    val years: List<Int>
+)
 
 const val ORIGIN = "https://lh2gpx.devroeber.de"
 fun pairingCode(raw: String): String? {
@@ -48,4 +73,14 @@ fun formatDuration(seconds: Long): String {
     val hrs = mins / 60L
     val remMin = mins % 60L
     return if (remMin > 0L) "$hrs Std. $remMin Min." else "$hrs Std."
+}
+
+fun formatApiError(status: Int): String = when (status) {
+    401 -> "Gerät nicht mehr gekoppelt oder Sitzung abgelaufen (401)."
+    403 -> "Freigabe im Webkonto deaktiviert (403). Bitte im Webkonto unter „Geräte verwalten“ prüfen."
+    404 -> "Ressource nicht gefunden (404)."
+    413 -> "Datenmenge zu groß (413)."
+    429 -> "Zu viele Anfragen (429). Bitte kurz warten."
+    503 -> "Server kurzzeitig nicht erreichbar (503)."
+    else -> "Serverfehler (HTTP $status)."
 }
