@@ -34,6 +34,20 @@ data class PrivacyZone(val id: String, val lat: Double, val lon: Double, val rad
     fun contains(fix: Fix): Boolean = haversineMetres(lat, lon, fix.lat, fix.lon) <= radiusMetres
 }
 
+data class WebPhoto(
+    val id: String,
+    val name: String,
+    val taken: String,
+    val lat: Double?,
+    val lon: Double?
+)
+
+data class SyncSnapshot(
+    val zones: List<PrivacyZone>,
+    val photos: List<WebPhoto>,
+    val webTrackIds: List<String>
+)
+
 data class WebStatsSummary(
     val year: Int,
     val metres: Long,
