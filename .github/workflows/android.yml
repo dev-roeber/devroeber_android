@@ -1,5 +1,5 @@
 name: Android
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -16,3 +16,17 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew testDebugUnitTest assembleDebug lintDebug --stacktrace
+      - name: Verify and package debug APK
+        run: |
+          cd app/build/outputs/apk/debug
+          mv app-debug.apk LH2GPX-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose LH2GPX-debug.apk
+          sha256sum LH2GPX-debug.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LH2GPX-debug
+          path: |
+            app/build/outputs/apk/debug/LH2GPX-debug.apk
+            app/build/outputs/apk/debug/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
