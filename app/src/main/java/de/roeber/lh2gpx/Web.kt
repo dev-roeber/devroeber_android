@@ -51,11 +51,17 @@ class Web(context: Context) {
         check(store.edit().putString("key", token).commit())
     }
 
-    fun upload(id: String, fixes: List<Fix>, owner: String): Int {
+    fun upload(
+        id: String,
+        fixes: List<Fix>,
+        owner: String,
+        onProgress: (batch: Int, totalBatches: Int) -> Unit = { _, _ -> }
+    ): Int {
         check(workspace() == owner)
         val token = checkNotNull(store.getString("key", null))
         var count = 0
-        fixes.chunked(1000).forEachIndexed { index, batch ->
+        val batches = fixes.chunked(1000)
+        batches.forEachIndexed { index, batch ->
             val points = JSONArray()
             batch.forEach { fix ->
                 points.put(JSONObject().put("lat", fix.lat).put("lon", fix.lon)
@@ -65,6 +71,7 @@ class Web(context: Context) {
             val response = send("sync/tracks/$id", JSONObject().put("start", index * 1000)
                 .put("points", points), token = token)
             count += response.getInt("stored")
+            onProgress(index + 1, batches.size)
         }
         return count
     }

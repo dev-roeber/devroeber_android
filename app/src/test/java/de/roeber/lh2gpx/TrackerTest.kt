@@ -32,4 +32,12 @@ class TrackerTest {
         assertNull(pairingCode("https://example.org/pair#$code"))
         assertNull(pairingCode(code + "0"))
     }
+    @Test fun formatting() {
+        assertEquals("420 m", formatDistance(420.0))
+        assertEquals("1,50 km", formatDistance(1500.0))
+        assertEquals("45 s", formatDuration(45))
+        assertEquals("2 Min. 5 s", formatDuration(125))
+        assertEquals("2 Std.", formatDuration(7200))
+        assertEquals("1 Std. 30 Min.", formatDuration(5400))
+    }
 }

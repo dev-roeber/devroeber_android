@@ -33,3 +33,19 @@ fun databaseName(owner: String): String {
     if (owner == "initial") return "tracks.db"
     return "tracks-${java.util.UUID.fromString(owner)}.db"
 }
+
+fun formatDistance(metres: Double): String {
+    if (metres < 1000.0) return "${metres.roundToInt()} m"
+    return String.format(java.util.Locale.GERMANY, "%.2f km", metres / 1000.0)
+}
+
+fun formatDuration(seconds: Long): String {
+    val s = seconds.coerceAtLeast(0L)
+    if (s < 60L) return "$s s"
+    val mins = s / 60L
+    val remSec = s % 60L
+    if (mins < 60L) return if (remSec > 0L) "$mins Min. $remSec s" else "$mins Min."
+    val hrs = mins / 60L
+    val remMin = mins % 60L
+    return if (remMin > 0L) "$hrs Std. $remMin Min." else "$hrs Std."
+}
