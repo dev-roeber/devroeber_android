@@ -36,7 +36,11 @@ class Web(private val context: Context) {
         check(store.edit().remove("key").putString("workspace", UUID.randomUUID().toString()).commit())
     }
 
-    private fun request(path: String, method: String, token: String?, body: JSONObject? = null): String {
+    private fun request(path: String, method: String, token: String?, body: JSONObject? = null): String =
+        exchange(path, method, token, body?.toString()?.toByteArray()).decodeToString()
+
+    private fun exchange(path: String, method: String, token: String?, body: ByteArray? = null,
+                         type: String = "application/json"): ByteArray {
         if (token != null) {
             check(store.getString("key", null) == token)
             checkNetwork()
@@ -48,16 +52,16 @@ class Web(private val context: Context) {
             conn.readTimeout = 30000
             conn.requestMethod = method
             conn.useCaches = false
-            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Content-Type", type)
             conn.setRequestProperty("Origin", ORIGIN)
             conn.setRequestProperty("X-Web1", "1")
             if (token != null) conn.setRequestProperty("Authorization", "Bearer " + checkNotNull(token))
             if (body != null) {
                 conn.doOutput = true
-                conn.outputStream.use { it.write(body.toString().toByteArray()) }
+                conn.outputStream.use { it.write(body) }
             }
             if (conn.responseCode !in 200..299) throw WebError(conn.responseCode)
-            return conn.inputStream.bufferedReader().use { it.readText() }
+            return conn.inputStream.use { it.readBytes() }
         } finally { conn.disconnect() }
     }
 
@@ -70,6 +74,33 @@ class Web(private val context: Context) {
         check(store.edit().putString("key", token).commit())
     }
 
+    fun image(owner: String, id: String): android.graphics.Bitmap {
+        check(workspace() == owner)
+        val data = exchange("sync/photos/" + UUID.fromString(id), "GET", checkNotNull(store.getString("key", null)))
+        return checkNotNull(android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size,
+            android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }))
+    }
+
+    fun uploadPhoto(owner: String, uri: android.net.Uri, client: UUID, taken: Instant) {
+        check(workspace() == owner)
+        val token = checkNotNull(store.getString("key", null))
+        val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val resolver = context.contentResolver
+        resolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it, null, options) }
+        require(options.outWidth > 0 && options.outHeight > 0)
+        options.inJustDecodeBounds = false
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize.coerceAtLeast(1) > 2048) {
+            options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+        }
+        val bitmap = checkNotNull(resolver.openInputStream(uri).use {
+            android.graphics.BitmapFactory.decodeStream(it, null, options)
+        })
+        val bytes = java.io.ByteArrayOutputStream()
+        try { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, bytes)) }
+        finally { bitmap.recycle() }
+        exchange("sync/photos/$client?taken=$taken", "POST", token, bytes.toByteArray(), "image/jpeg")
+    }
+
     fun sync(owner: String, full: Boolean = false, change: Change? = null): String {
         check(workspace() == owner)
         val token = checkNotNull(store.getString("key", null))
@@ -80,6 +111,9 @@ class Web(private val context: Context) {
                 request("sync/" + change.path, change.method, token, change.body)
             }
             db.refresh(full, { JSONObject(request(it, "GET", token)) }, { JSONArray(request(it, "GET", token)) })
+            val tz = android.net.Uri.encode(java.time.ZoneId.systemDefault().id)
+            val stats = JSONObject(request("sync/stats/0000?tz=$tz", "GET", token))
+            db.saveStats(stats)
             return "Abgeglichen · ${db.tracks().size} Strecken · ${db.items("photo").size} Fotos · ${db.items("zone").size} Privatzonen"
         }
     }

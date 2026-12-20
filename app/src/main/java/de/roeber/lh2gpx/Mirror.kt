@@ -31,6 +31,7 @@ class Mirror(context: Context, owner: String) :
 
     fun invalidate(full: Boolean) = transaction {
         execSQL("UPDATE state SET ready=0")
+        execSQL("DELETE FROM items WHERE kind='stats'")
         if (full) {
             execSQL("DELETE FROM items")
             execSQL("DELETE FROM samples")
@@ -97,6 +98,10 @@ class Mirror(context: Context, owner: String) :
             } while (rows.length() == 2000)
         }
         writableDatabase.execSQL("UPDATE state SET ready=1,updated=?", arrayOf(System.currentTimeMillis()))
+    }
+
+    fun saveStats(stats: JSONObject) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO items VALUES('stats','all',?,0)", arrayOf(stats.toString()))
     }
 
     fun updated() = readableDatabase.rawQuery("SELECT updated FROM state WHERE ready=1", null)

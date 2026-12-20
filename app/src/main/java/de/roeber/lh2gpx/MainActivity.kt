@@ -12,6 +12,9 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import org.json.JSONObject
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import java.util.UUID
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -62,10 +65,14 @@ class MainActivity : ComponentActivity() {
         var owner by remember { mutableStateOf("") }
         var miles by remember { mutableStateOf(false) }
         var updated by remember { mutableLongStateOf(0L) }
+        var stats by remember { mutableStateOf<JSONObject?>(null) }
+        var photos by remember { mutableStateOf(emptyList<JSONObject>()) }
         var zones by remember { mutableStateOf(emptyList<JSONObject>()) }
         LaunchedEffect(revision, selection, tab, busy) {
             if (busy) {
                 if (current?.startsWith("web:") == true) { current = null; fixes = emptyList() }
+                stats = null
+                photos = emptyList()
                 zones = emptyList()
                 updated = 0
                 return@LaunchedEffect
@@ -78,7 +85,7 @@ class MainActivity : ComponentActivity() {
                     val all = db.list() + if (tab == 0) emptyList() else mirror.tracks()
                     val id = if (tab == 0) all.firstOrNull() else selection?.takeIf { it in all } ?: all.firstOrNull()
                     val points = id?.let { if (it.startsWith("web:")) mirror.read(it) else db.read(it) }.orEmpty()
-                    ScreenData(namespace, all, id, points, mirror.updated(), mirror.items("zone"),
+                    ScreenData(namespace, all, id, points, mirror.updated(), mirror.items("zone"), mirror.items("stats").firstOrNull(), mirror.items("photo"),
                         mirror.items("settings").firstOrNull()?.optJSONObject("data")?.optString("units") == "mi")
                     }
                 }
@@ -88,6 +95,8 @@ class MainActivity : ComponentActivity() {
             current = result?.id
             fixes = result?.points.orEmpty()
             updated = result?.updated ?: 0L
+            stats = result?.stats
+            photos = result?.photos.orEmpty()
             zones = result?.zones.orEmpty()
             miles = result?.miles == true
         }
@@ -149,7 +158,19 @@ class MainActivity : ComponentActivity() {
                     }
                     if (tab == 1) Route(fixes)
                 } else if (tab != 3) Text("Noch keine lokalen Punkte vorhanden")
-                if (tab == 3) Account(current, fixes, active, owner, busy, updated, zones, miles) {
+                if (tab == 2) stats?.let { total ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Webkonto · Alle Jahre", style = MaterialTheme.typography.titleMedium)
+                            val meters = total.optDouble("metres", 0.0)
+                            Text(if (miles) "%.2f mi".format(meters / 1609.344) else "%.2f km".format(meters / 1000),
+                                style = MaterialTheme.typography.headlineMedium)
+                            Text("${total.optInt("tracks")} Strecken · ${total.optInt("active_days")} aktive Tage")
+                            Text("${total.optLong("points")} Punkte · ${total.optLong("climb")} m Anstieg")
+                        }
+                    }
+                }
+                if (tab == 3) Account(current, fixes, active, owner, busy, updated, zones, photos, miles) {
                     selection = null
                     current = null
                     fixes = emptyList()
@@ -162,7 +183,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Account(id: String?, fixes: List<Fix>, active: Boolean, owner: String, busy: Boolean, updated: Long, zones: List<JSONObject>, miles: Boolean, refresh: () -> Unit) {
+    private fun Account(id: String?, fixes: List<Fix>, active: Boolean, owner: String, busy: Boolean, updated: Long, zones: List<JSONObject>, photos: List<JSONObject>, miles: Boolean, refresh: () -> Unit) {
         val scope = rememberCoroutineScope()
         var linked by remember { mutableStateOf(false) }
         val remote = id?.startsWith("web:") == true
@@ -196,9 +217,14 @@ class MainActivity : ComponentActivity() {
                     if (!linked) refresh() else Recorder.version.value++ }
             }
         }
+        var photo by remember(owner) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        var chosen by remember(owner) { mutableStateOf<android.net.Uri?>(null) }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { chosen = it }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (status.isNotBlank()) Text(status)
         if (!linked) {
             Text("Unter Meine Daten auf lh2gpx.devroeber.de einen Kopplungscode erzeugen.")
-            OutlinedTextField(code, { code = it.take(100) }, label = { Text("Kopplungscode") }, singleLine = true)
+            OutlinedTextField(code, { code = it.take(100) }, label = { Text("Kopplungscode") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
             Button(enabled = !busy && pairingCode(code) != null, onClick = {
                 val input = code
                 code = ""
@@ -227,22 +253,72 @@ class MainActivity : ComponentActivity() {
                             runRequest { web.sync(owner, change = Change("PUT", "settings", JSONObject().put("units", unit))) }
                         }, label = { Text(unit) })
                 }
+                Text("Privatzonen", style = MaterialTheme.typography.titleMedium)
+                val endpoint = fixes.lastOrNull()
+                if (endpoint != null) OutlinedButton(enabled = available, onClick = {
+                    pending = Change("POST", "zones", JSONObject().put("lat", endpoint.lat)
+                        .put("lon", endpoint.lon).put("radius", 100))
+                }) { Text("Endpunkt schützen · 100 m") }
+                zones.forEach { zone ->
+                    TextButton(enabled = available, onClick = {
+                        pending = Change("DELETE", "zones/" + UUID.fromString(zone.getString("id")))
+                    }) { Text("Zone entfernen · %.4f, %.4f · %d m".format(zone.getDouble("lat"), zone.getDouble("lon"), zone.getInt("radius"))) }
+                }
+                Text("Fotos · ${photos.size}", style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(enabled = available, onClick = { picker.launch("image/*") }) { Text("Foto auswählen") }
+                LazyRow(Modifier.fillMaxWidth()) {
+                    itemsIndexed(photos) { i, item ->
+                        TextButton(enabled = available, onClick = {
+                            runRequest {
+                                val bitmap = web.image(owner, item.getString("id"))
+                                scope.launch { photo = bitmap }
+                                "Foto geladen"
+                            }
+                        }) { Text("Foto ${i+1} · " + item.optString("day")) }
+                    }
+                }
                 if (remote && id != null) OutlinedButton(enabled = available, onClick = {
                     pending = Change("DELETE", "tracks/" + java.util.UUID.fromString(id.removePrefix("web:")))
                 }) { Text("Strecke im Webkonto löschen") }
             }
+            photo?.let { bitmap ->
+                AlertDialog(onDismissRequest = { photo = null },
+                    text = { Image(bitmap.asImageBitmap(), "Foto aus dem Webkonto", Modifier.fillMaxWidth()) },
+                    confirmButton = { TextButton(onClick = { photo = null }) { Text("Schließen") } })
+            }
+            chosen?.let { uri ->
+                val client = remember(uri) { UUID.randomUUID() }
+                val time = remember(uri) { Instant.now() }
+                AlertDialog(onDismissRequest = { chosen = null }, title = { Text("Foto ins Webkonto laden?") },
+                    text = { Text("Das Bild wird als JPEG ohne Standortdaten übertragen. Als Datum gilt der Zeitpunkt der Auswahl.") },
+                    confirmButton = { TextButton(enabled = available, onClick = {
+                        chosen = null
+                        runRequest { web.uploadPhoto(owner, uri, client, time); web.sync(owner) }
+                    }) { Text("Hochladen") } },
+                    dismissButton = { TextButton(onClick = { chosen = null }) { Text("Abbrechen") } })
+            }
             pending?.let { change ->
-                AlertDialog(onDismissRequest = { pending = null }, title = { Text("Strecke im Webkonto löschen?") },
-                    text = { Text("Nach dem Abgleich verschwindet sie auf allen verbundenen Geräten. Lokale Originalaufnahmen bleiben erhalten.") },
+                val zone = change.path.startsWith("zones")
+                val adding = change.method == "POST"
+                val action = if (adding) "Zone anlegen" else if (zone) "Zone entfernen" else "Im Webkonto löschen"
+                val detail = when {
+                    adding -> "Der Endpunkt wird als Mittelpunkt an das Webkonto gesendet. Punkte im Umkreis von 100 Metern werden dort ausgeblendet. Lokale Originale bleiben sichtbar."
+                    zone -> "Standorte in dieser Zone können auf allen verbundenen Geräten wieder sichtbar werden."
+                    else -> "Nach dem Abgleich verschwindet die Strecke auf allen verbundenen Geräten. Lokale Originalaufnahmen bleiben erhalten."
+                }
+                AlertDialog(onDismissRequest = { pending = null }, title = { Text("$action?") },
+                    text = { Text(detail) },
                     confirmButton = { TextButton(enabled = available, onClick = {
                         pending = null
                         runRequest { web.sync(owner, change = change) }
-                    }) { Text("Im Webkonto löschen") } },
+                    }) { Text(action) } },
                     dismissButton = { TextButton(onClick = { pending = null }) { Text("Abbrechen") } })
             }
-            if (!remote && id != null)
-            Button(enabled = !busy && !active && owner == web.workspace() && id != null && fixes.isNotEmpty(),
-                onClick = { confirm = true }) { Text("Strecke hochladen") }
+            if (!remote && id != null) {
+                Button(enabled = available && fixes.isNotEmpty(), onClick = { confirm = true }) {
+                    Text("Strecke hochladen")
+                }
+            }
             OutlinedButton(enabled = !busy && !active, onClick = { unlink = true }) {
                 Text("Gerät trennen")
             }
@@ -274,8 +350,7 @@ class MainActivity : ComponentActivity() {
                 }
             }) { Text("Trennen") } },
             dismissButton = { TextButton(onClick = { unlink = false }) { Text("Abbrechen") } })
-        if (busy) LinearProgressIndicator()
-        Text(status)
+
         if (confirm && id != null) AlertDialog(onDismissRequest = { confirm = false },
             title = { Text("Standorte übertragen?") },
             text = { Text("Alle ${fixes.size} Punkte der gewählten Strecke einschließlich privater Orte an $ORIGIN senden? Privatzonen werden erst auf dem Server angewandt.") },
@@ -308,4 +383,4 @@ private fun Route(points: List<Fix>) {
 }
 
 private data class ScreenData(val owner: String, val tracks: List<String>, val id: String?, val points: List<Fix>,
-    val updated: Long, val zones: List<JSONObject>, val miles: Boolean)
+    val updated: Long, val zones: List<JSONObject>, val stats: JSONObject?, val photos: List<JSONObject>, val miles: Boolean)
