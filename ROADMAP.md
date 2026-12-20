@@ -9,7 +9,7 @@ Referenz ist der Tracker auf `main` bei `6ca2e5b` und das [Web-Backend](https://
 | Statistik | Kennzahlen je Strecke und Gesamtstatistik im Webkonto | Jahre, Monate, Wochentage, Rekorde, Orte, Verkehrsmittel und Quellen |
 | Konto | Code, Geräteschlüssel, bestätigter Upload, Änderungsfeed mit Löschmarkern, Vollabgleich, WLAN-Regel, Fotos auf Abruf, Zonen und Einheiten | QR-Scan, automatische Wiederholung im Hintergrund, vollständige Fotoverwaltung und weitere Einstellungen |
 | Dateien | Lokale Aufnahmen | Import von GPX, GeoJSON, KML, Takeout und Export von GPX, GeoJSON, KML, CSV |
-| Bedienung | Vier Tabs, Systemdesign | Gelände-Design, Fortschrittsanzeige, TalkBack, Tablet und größere Schrift |
+| Bedienung | Vier Tabs, Gelände-Design, Hell/Dunkel und System, Aktivitätsanzeige | Detaillierte Fortschrittsanzeige, TalkBack, Tablet und größere Schrift |
 
 ## Abnahmereihenfolge
 

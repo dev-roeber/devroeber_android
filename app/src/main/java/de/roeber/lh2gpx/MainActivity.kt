@@ -21,7 +21,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import java.time.*
@@ -33,10 +35,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val dark = isSystemInDarkTheme()
-            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFF81DBB9))
-                else lightColorScheme(primary = Color(0xFF08684F))) {
-                TrackerScreen()
+            var theme by remember { mutableStateOf("system") }
+            val dark = theme == "dark" || (theme != "light" && isSystemInDarkTheme())
+            MaterialTheme(colorScheme = terrainColors(dark),
+                shapes = Shapes(medium = RoundedCornerShape(16.dp), small = RoundedCornerShape(10.dp))) {
+                TrackerScreen(theme) { theme = it }
             }
         }
     }
@@ -48,7 +51,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun TrackerScreen() {
+    private fun TrackerScreen(theme: String, onTheme: (String) -> Unit) {
         var tab by rememberSaveable { mutableIntStateOf(0) }
         var mode by rememberSaveable { mutableIntStateOf(1) }
         var selection by rememberSaveable { mutableStateOf<String?>(null) }
@@ -68,6 +71,19 @@ class MainActivity : ComponentActivity() {
         var stats by remember { mutableStateOf<JSONObject?>(null) }
         var photos by remember { mutableStateOf(emptyList<JSONObject>()) }
         var zones by remember { mutableStateOf(emptyList<JSONObject>()) }
+        var autoStatus by remember { mutableStateOf("") }
+        LaunchedEffect(Unit) {
+            val client = withContext(Dispatchers.IO) { runCatching { Web(applicationContext) }.getOrNull() }
+            if (client != null && client.linked() && client.autoPull && !Recorder.active.value &&
+                Web.working.compareAndSet(false, true)) {
+                try {
+                    autoStatus = withContext(Dispatchers.IO + NonCancellable) { client.sync(client.workspace()) }
+                } catch (e: CancellationException) { throw e }
+                catch (_: WifiRequired) { autoStatus = "Webdaten warten auf WLAN" }
+                catch (_: Exception) { autoStatus = "Abgleich fehlgeschlagen · Unter Konto erneut versuchen" }
+                finally { Web.working.value = false; Recorder.version.value++ }
+            }
+        }
         LaunchedEffect(revision, selection, tab, busy) {
             if (busy) {
                 if (current?.startsWith("web:") == true) { current = null; fixes = emptyList() }
@@ -82,11 +98,14 @@ class MainActivity : ComponentActivity() {
                     ?: return@withContext null
                 Tracks(applicationContext, namespace).use { db ->
                     Mirror(applicationContext, namespace).use { mirror ->
-                    val all = db.list() + if (tab == 0) emptyList() else mirror.tracks()
-                    val id = if (tab == 0) all.firstOrNull() else selection?.takeIf { it in all } ?: all.firstOrNull()
-                    val points = id?.let { if (it.startsWith("web:")) mirror.read(it) else db.read(it) }.orEmpty()
-                    ScreenData(namespace, all, id, points, mirror.updated(), mirror.items("zone"), mirror.items("stats").firstOrNull(), mirror.items("photo"),
-                        mirror.items("settings").firstOrNull()?.optJSONObject("data")?.optString("units") == "mi")
+                        val prefs = mirror.items("settings").firstOrNull()?.optJSONObject("data")
+                        val all = db.list() + if (tab == 0) emptyList() else mirror.tracks()
+                        val id = if (tab == 0) all.firstOrNull() else selection?.takeIf { it in all } ?: all.firstOrNull()
+                        val points = id?.let { if (it.startsWith("web:")) mirror.read(it) else db.read(it) }.orEmpty()
+                        ScreenData(namespace, all, id, points, mirror.updated(), if (tab == 3) mirror.items("zone") else emptyList(),
+                            if (tab == 2) mirror.items("stats").firstOrNull() else null,
+                            if (tab == 3) mirror.items("photo") else emptyList(),
+                            prefs?.optString("units") == "mi", prefs?.optString("theme", "system") ?: "system")
                     }
                 }
             }
@@ -99,21 +118,29 @@ class MainActivity : ComponentActivity() {
             photos = result?.photos.orEmpty()
             zones = result?.zones.orEmpty()
             miles = result?.miles == true
+            onTheme(result?.theme ?: "system")
         }
         val distance = remember(fixes) { trackDistance(fixes) }
         val labels = listOf("Aufnahme", "Karte", "Statistik", "Konto")
+        val scroll = rememberScrollState()
+        LaunchedEffect(tab) { scroll.scrollTo(0); autoStatus = "" }
         Scaffold(bottomBar = {
             NavigationBar {
                 labels.forEachIndexed { index, title ->
                     NavigationBarItem(enabled = !busy, selected = tab == index, onClick = { tab = index },
-                        icon = { Text(listOf("●", "⌖", "▥", "◎")[index]) }, label = { Text(title) })
+                        icon = { Text(listOf("●", "⌖", "▥", "◎")[index], Modifier.clearAndSetSemantics {}) }, label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) })
                 }
             }
         }) { inset ->
-            Column(Modifier.padding(inset).fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.padding(inset).fillMaxSize().verticalScroll(scroll).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("LH2GPX", color = MaterialTheme.colorScheme.primary)
-                Text(labels[tab], style = MaterialTheme.typography.headlineLarge)
+                Text(labels[tab], Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+                if (busy) {
+                    Text("Übertragung läuft …", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                if (autoStatus.isNotEmpty()) Text(autoStatus)
                 if (tab == 0) {
                     Text(message)
                     Profile.entries.forEach { profile ->
@@ -157,7 +184,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (tab == 1) Route(fixes)
-                } else if (tab != 3) Text("Noch keine lokalen Punkte vorhanden")
+                } else if (tab != 3) Text(if (tab == 0) "Starte eine Aufnahme, um GPS-Punkte zu speichern." else "Starte eine Aufnahme oder lade unter Konto deine Webdaten.")
                 if (tab == 2) stats?.let { total ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -170,7 +197,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                if (tab == 3) Account(current, fixes, active, owner, busy, updated, zones, photos, miles) {
+                if (tab == 3) Account(current, fixes, active, owner, busy, updated, zones, photos, miles, theme) {
                     selection = null
                     current = null
                     fixes = emptyList()
@@ -183,7 +210,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Account(id: String?, fixes: List<Fix>, active: Boolean, owner: String, busy: Boolean, updated: Long, zones: List<JSONObject>, photos: List<JSONObject>, miles: Boolean, refresh: () -> Unit) {
+    private fun Account(id: String?, fixes: List<Fix>, active: Boolean, owner: String, busy: Boolean, updated: Long, zones: List<JSONObject>, photos: List<JSONObject>, miles: Boolean, theme: String, refresh: () -> Unit) {
         val scope = rememberCoroutineScope()
         var linked by remember { mutableStateOf(false) }
         val remote = id?.startsWith("web:") == true
@@ -220,8 +247,7 @@ class MainActivity : ComponentActivity() {
         var photo by remember(owner) { mutableStateOf<android.graphics.Bitmap?>(null) }
         var chosen by remember(owner) { mutableStateOf<android.net.Uri?>(null) }
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { chosen = it }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (status.isNotBlank()) Text(status)
+        if (!busy && status.isNotBlank()) Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         if (!linked) {
             Text("Unter Meine Daten auf lh2gpx.devroeber.de einen Kopplungscode erzeugen.")
             OutlinedTextField(code, { code = it.take(100) }, label = { Text("Kopplungscode") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
@@ -241,19 +267,33 @@ class MainActivity : ComponentActivity() {
                 Text("Nur über WLAN", Modifier.weight(1f))
                 Switch(checked = wifi, enabled = !busy, onCheckedChange = { web.wifiOnly = it; wifi = it })
             }
-            Button(enabled = available, onClick = { runRequest { web.sync(owner) } }) { Text("Jetzt abgleichen") }
+            var auto by remember { mutableStateOf(web.autoPull) }
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("Webdaten beim App-Start laden", Modifier.weight(1f))
+                Switch(checked = auto, enabled = !busy, onCheckedChange = { web.autoPull = it; auto = it })
+            }
+            Button(modifier = Modifier.fillMaxWidth(), enabled = available, onClick = { runRequest { web.sync(owner) } }) { Text("Jetzt abgleichen") }
             OutlinedButton(enabled = available, onClick = { runRequest { web.sync(owner, full = true) } }) {
                 Text("Webdaten neu laden")
             }
             if (updated > 0) {
-                Text("Privatzonen · ${zones.size} · Einheiten im Webkonto")
+                HorizontalDivider()
+                Text("Darstellung", style = MaterialTheme.typography.titleMedium)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((key, title) in listOf("system" to "Wie Gerät", "light" to "Hell", "dark" to "Dunkel")) {
+                        FilterChip(selected = theme == key, enabled = available, onClick = {
+                            runRequest { web.sync(owner, change = Change("PUT", "settings", JSONObject().put("theme", key))) }
+                        }, label = { Text(title) })
+                    }
+                }
+                Text("Einheiten im Webkonto")
                 Row {
                     for (unit in listOf("km", "mi")) FilterChip(selected = miles == (unit == "mi"),
                         enabled = available, onClick = {
                             runRequest { web.sync(owner, change = Change("PUT", "settings", JSONObject().put("units", unit))) }
                         }, label = { Text(unit) })
                 }
-                Text("Privatzonen", style = MaterialTheme.typography.titleMedium)
+                Text("Privatzonen · ${zones.size}", style = MaterialTheme.typography.titleMedium)
                 val endpoint = fixes.lastOrNull()
                 if (endpoint != null) OutlinedButton(enabled = available, onClick = {
                     pending = Change("POST", "zones", JSONObject().put("lat", endpoint.lat)
@@ -369,7 +409,9 @@ class MainActivity : ComponentActivity() {
 private fun Route(points: List<Fix>) {
     Text("Streckenskizze · Norden oben")
     val color = MaterialTheme.colorScheme.primary
-    Canvas(Modifier.fillMaxWidth().height(280.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
+    Canvas(Modifier.semantics {
+        contentDescription = "Streckenskizze mit ${points.size} Punkten, Norden oben"
+    }.fillMaxWidth().height(280.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
         val west = points.minOf { it.lon }
         val north = points.maxOf { it.lat }
         val ratio = cos(Math.toRadians(north))
@@ -383,4 +425,4 @@ private fun Route(points: List<Fix>) {
 }
 
 private data class ScreenData(val owner: String, val tracks: List<String>, val id: String?, val points: List<Fix>,
-    val updated: Long, val zones: List<JSONObject>, val stats: JSONObject?, val photos: List<JSONObject>, val miles: Boolean)
+    val updated: Long, val zones: List<JSONObject>, val stats: JSONObject?, val photos: List<JSONObject>, val miles: Boolean, val theme: String)

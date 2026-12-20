@@ -4,9 +4,9 @@ Native Android-App für das [LH2GPX-Webkonto](https://lh2gpx.devroeber.de/). Seb
 
 ## Entwicklungsstand W3 · 20.12.2026
 
-Nach der Bestätigung unter **Meine Daten → Geräte verwalten** den App-Abgleich erlauben. Live-Empfang ist dafür nicht erforderlich. **Konto → Jetzt abgleichen** lädt Webstrecken, Fotometadaten, Privatzonen, Kontoeinstellungen und die Gesamtstatistik. Das ist ein manueller Abgleich. Nur WLAN ist voreingestellt. **Webdaten neu laden** verwirft den lokalen Webcache und lädt ihn neu. Bei einem Abbruch den normalen Abgleich wiederholen. Bis zum vollständigen Download bleiben die Webstrecken ausgeblendet.
+Nach der Bestätigung unter **Meine Daten → Geräte verwalten** den App-Abgleich erlauben. Live-Empfang ist dafür nicht erforderlich. **Konto → Jetzt abgleichen** lädt Webstrecken, Fotometadaten, Privatzonen, Kontoeinstellungen und die Gesamtstatistik. Auf Wunsch lädt die App auch beim Start Webdaten. Die Übertragung lokaler Aufnahmen braucht weiterhin eine Bestätigung. Nur WLAN ist voreingestellt. **Webdaten neu laden** verwirft den lokalen Webcache und lädt ihn neu. Bei einem Abbruch den normalen Abgleich wiederholen. Bis zum vollständigen Download bleiben die Webstrecken ausgeblendet.
 
-Die Auswahl bezeichnet lokale Originale und Webkopien getrennt. Löschen im Webkonto betrifft alle verbundenen Geräte. Die lokale Originalaufnahme bleibt erhalten. Fotos werden auf Anforderung geladen. Neue Fotos werden als JPEG ohne EXIF hochgeladen und erhalten das Auswahldatum. Die App kann eine 100-m-Zone am letzten sichtbaren Streckenpunkt anlegen und vorhandene Zonen entfernen. Die Einheit km/mi gilt auch im Webkonto.
+Die Auswahl bezeichnet lokale Originale und Webkopien getrennt. Löschen im Webkonto betrifft alle verbundenen Geräte. Die lokale Originalaufnahme bleibt erhalten. Fotos werden auf Anforderung geladen. Neue Fotos werden als JPEG ohne EXIF hochgeladen und erhalten das Auswahldatum. Die App kann eine 100-m-Zone am letzten sichtbaren Streckenpunkt anlegen und vorhandene Zonen entfernen. Die Auswahl von Design und Einheit km/mi gilt auch im Webkonto.
 
 ## Erste Schritte
 

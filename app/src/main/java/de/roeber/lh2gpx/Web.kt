@@ -12,6 +12,10 @@ import org.json.*
 @Suppress("DEPRECATION")
 class Web(private val context: Context) {
     companion object { val working = kotlinx.coroutines.flow.MutableStateFlow(false) }
+    var autoPull: Boolean
+        get() = store.getBoolean("autoPull", false)
+        set(value) { store.edit().putBoolean("autoPull", value).apply() }
+
     var wifiOnly: Boolean
         get() = store.getBoolean("wifiOnly", true)
         set(value) { store.edit().putBoolean("wifiOnly", value).apply() }
@@ -33,7 +37,7 @@ class Web(private val context: Context) {
     // a disconnected namespace for a new account, even after a process restart.
     fun workspace() = checkNotNull(store.getString("workspace", "initial"))
     fun forget() {
-        check(store.edit().remove("key").putString("workspace", UUID.randomUUID().toString()).commit())
+        check(store.edit().remove("key").remove("autoPull").remove("wifiOnly").putString("workspace", UUID.randomUUID().toString()).commit())
     }
 
     private fun request(path: String, method: String, token: String?, body: JSONObject? = null): String =
