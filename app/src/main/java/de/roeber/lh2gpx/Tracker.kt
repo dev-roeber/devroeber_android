@@ -28,3 +28,8 @@ fun pairingCode(raw: String): String? {
     return raw.trim().removePrefix("$ORIGIN/pair#").uppercase()
         .takeIf { it.matches(Regex("[A-Z2-7]{20}")) }
 }
+
+fun databaseName(owner: String): String {
+    if (owner == "initial") return "tracks.db"
+    return "tracks-${java.util.UUID.fromString(owner)}.db"
+}

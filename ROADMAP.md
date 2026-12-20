@@ -13,7 +13,7 @@ Referenz ist der Tracker auf `feat/gps-tracker-v0.1` bei `652cdc9` und das [Web-
 
 ## Abnahmereihenfolge
 
-1. Start, Stopp, gesperrtes Gerät, entzogenes GPS, Prozessende, voller Speicher und lange Offline-Aufnahme testen. Löschfunktion und getrennte Daten pro Konto vor Freigabe ergänzen.
+1. Start, Stopp, gesperrtes Gerät, entzogenes GPS, Prozessende, voller Speicher und lange Offline-Aufnahme testen. Lokales Löschen und Wechsel des getrennten Datenbestands auf Geräten prüfen.
 2. Mit Testkonto koppeln, bestätigen, ablehnen und widerrufen. Upload bei 1001 Punkten unterbrechen, wiederholen und Punktanzahl sowie Zeitstempel prüfen.
 3. Änderungen, Löschungen und Privatzonen zwischen Android, Web und iOS prüfen. Nach einer Zonenänderung darf keine veraltete Datei in den Export gelangen.
 4. Bedienabläufe, Strecken und Statistiken auf beiden Plattformen mit denselben Testdaten vergleichen. Erst danach Veröffentlichung getrennt entscheiden.

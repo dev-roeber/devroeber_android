@@ -12,7 +12,7 @@ Native Android-App für das [LH2GPX-Webkonto](https://lh2gpx.devroeber.de/). Seb
 
 ## Daten und Grenzen
 
-Punkte bleiben lokal in einer privaten SQLite-Datenbank. Hochladen überträgt sämtliche Koordinaten und Zeitstempel der ausgewählten Strecke an das gekoppelte Webkonto, auch Punkte in Privatzonen. Der Server filtert die Sichtbarkeit. Der Schlüssel liegt verschlüsselt auf dem Gerät. Lokales Entfernen widerruft den Schlüssel auf dem Server nicht. Vor einem Kontowechsel beachten, dass lokale Strecken erhalten bleiben und für einen neuen Upload ausgewählt werden können.
+Punkte bleiben lokal in einer privaten SQLite-Datenbank. Hochladen überträgt sämtliche Koordinaten und Zeitstempel der ausgewählten Strecke an das gekoppelte Webkonto, auch Punkte in Privatzonen. Der Server filtert die Sichtbarkeit. Der Schlüssel liegt verschlüsselt auf dem Gerät. Lokales Entfernen widerruft den Schlüssel auf dem Server nicht. Beim Trennen wechselt die App dauerhaft zu einem leeren lokalen Datenbestand. Bisherige lokale Daten bleiben erhalten, sind in der App danach jedoch nicht mehr erreichbar. Vorher sichern oder einzeln löschen.
 
 Kein automatischer Versand, kein automatisches Wiederanlaufen nach Prozessende. Bei einem teilweise erfolgreichen Upload können bereits bestätigte Pakete im Konto vorliegen. Eine Wiederholung nutzt dieselbe Strecken-ID und dieselben Positionsnummern. Lange Strecken werden für die Ansicht vollständig geladen. Reale Geräte, Energiebedarf, Kontowechsel und Kopplung sind vor Freigabe zu prüfen. [Roadmap und Abnahme](ROADMAP.md).
 

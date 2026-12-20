@@ -16,6 +16,12 @@ class TrackerTest {
             assertFalse(point.copy(time = t - 1).accepted(t, point, profile))
         }
     }
+    @Test fun accountSeparation() {
+        assertEquals("tracks.db", databaseName("initial"))
+        val next = java.util.UUID.randomUUID().toString()
+        assertNotEquals(databaseName("initial"), databaseName(next))
+        assertTrue(runCatching { databaseName("../tracks") }.isFailure)
+    }
     @Test fun distance() {
         assertEquals(111195.0, point.distance(point.copy(lon = 1.0)), 1.0)
     }

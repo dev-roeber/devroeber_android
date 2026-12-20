@@ -55,17 +55,21 @@ class MainActivity : ComponentActivity() {
         var list by remember { mutableStateOf(emptyList<String>()) }
         var fixes by remember { mutableStateOf(emptyList<Fix>()) }
         var current by remember { mutableStateOf<String?>(null) }
+        var owner by remember { mutableStateOf("") }
         LaunchedEffect(revision, selection, tab) {
             val result = withContext(Dispatchers.IO) {
-                Tracks(applicationContext).use { db ->
+                val namespace = runCatching { Web(applicationContext).workspace() }.getOrNull()
+                    ?: return@withContext null
+                Tracks(applicationContext, namespace).use { db ->
                     val all = db.list()
-                    val id = if (tab == 0) all.firstOrNull() else selection ?: all.firstOrNull()
-                    Triple(all, id, id?.let { db.read(it) }.orEmpty())
+                    val id = if (tab == 0) all.firstOrNull() else selection?.takeIf { it in all } ?: all.firstOrNull()
+                    namespace to Triple(all, id, id?.let { db.read(it) }.orEmpty())
                 }
             }
-            list = result.first
-            current = result.second
-            fixes = result.third
+            owner = result?.first.orEmpty()
+            list = result?.second?.first.orEmpty()
+            current = result?.second?.second
+            fixes = result?.second?.third.orEmpty()
         }
         val distance = remember(fixes) { fixes.zipWithNext { a,b -> a.distance(b) }.sum() }
         val labels = listOf("Aufnahme", "Karte", "Statistik", "Konto")
@@ -125,27 +129,36 @@ class MainActivity : ComponentActivity() {
                     }
                     if (tab == 1) Route(fixes)
                 } else if (tab != 3) Text("Noch keine lokalen Punkte vorhanden")
-                if (tab == 3) Account(current, fixes, active)
+                if (tab == 3) Account(current, fixes, active, owner) {
+                    selection = null
+                    current = null
+                    fixes = emptyList()
+                    list = emptyList()
+                    owner = ""
+                    Recorder.version.value++
+                }
             }
         }
     }
 
     @Composable
-    private fun Account(id: String?, fixes: List<Fix>, active: Boolean) {
+    private fun Account(id: String?, fixes: List<Fix>, active: Boolean, owner: String, refresh: () -> Unit) {
         val scope = rememberCoroutineScope()
         var linked by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
-        var confirm by remember { mutableStateOf(false) }
+        var confirm by remember(id, owner) { mutableStateOf(false) }
+        var unlink by remember { mutableStateOf(false) }
+        var deleting by remember(id, owner) { mutableStateOf(false) }
         var code by remember { mutableStateOf("") }
         var status by remember { mutableStateOf("") }
         val web = remember { runCatching { Web(applicationContext) }.getOrNull() }
         if (web == null) { Text("Geschützter Gerätespeicher nicht verfügbar"); return }
         LaunchedEffect(web) { linked = web.linked() }
-        fun runRequest(action: () -> String) {
+        fun runRequest(action: suspend () -> String) {
             busy = true
             scope.launch {
                 try {
-                    status = withContext(Dispatchers.IO) { action() }
+                    status = withContext(Dispatchers.IO + NonCancellable) { action() }
                 } catch (e: WebError) {
                     status = "HTTP ${e.status} · Code und Gerätefreigabe prüfen"
                 } catch (e: CancellationException) { throw e }
@@ -163,12 +176,39 @@ class MainActivity : ComponentActivity() {
             }) { Text("Gerät koppeln") }
         } else {
             Text("Geräteschlüssel gespeichert · Abgleich im Webkonto freigeben")
-            Button(enabled = !busy && !active && id != null && fixes.isNotEmpty(),
+            Button(enabled = !busy && !active && owner == web.workspace() && id != null && fixes.isNotEmpty(),
                 onClick = { confirm = true }) { Text("Strecke hochladen") }
-            OutlinedButton(enabled = !busy, onClick = {
-                runRequest { web.forget(); "Schlüssel lokal entfernt. Gerät zusätzlich im Webkonto entfernen." }
-            }) { Text("Schlüssel auf diesem Gerät löschen") }
+            OutlinedButton(enabled = !busy && !active, onClick = { unlink = true }) {
+                Text("Gerät trennen")
+            }
         }
+        if (id != null && !active && owner == web.workspace()) {
+            OutlinedButton(enabled = !busy, onClick = { deleting = true }) { Text("Strecke lokal löschen") }
+            if (deleting) AlertDialog(onDismissRequest = { deleting = false },
+                title = { Text("Lokale Strecke endgültig löschen?") },
+                text = { Text("Die ${fixes.size} Punkte werden nur auf diesem Gerät gelöscht. Das Webkonto bleibt unverändert.") },
+                confirmButton = { TextButton(onClick = {
+                    deleting = false
+                    runRequest {
+                        Tracks(applicationContext, owner).use { it.delete(id) }
+                        withContext(Dispatchers.Main) { refresh() }
+                        "Lokale Strecke gelöscht"
+                    }
+                }) { Text("Löschen") } },
+                dismissButton = { TextButton(onClick = { deleting = false }) { Text("Abbrechen") } })
+        }
+        if (unlink && !active) AlertDialog(onDismissRequest = { unlink = false },
+            title = { Text("Gerät trennen?") },
+            text = { Text("Die bisherigen lokalen Strecken bleiben auf dem Gerät, sind danach aber in der App nicht mehr zugänglich. Vorher sichern. Das Gerät auch auf der Website entfernen.") },
+            confirmButton = { TextButton(onClick = {
+                unlink = false
+                runRequest {
+                    web.forget()
+                    withContext(Dispatchers.Main) { refresh() }
+                    "Geräteschlüssel entfernt"
+                }
+            }) { Text("Trennen") } },
+            dismissButton = { TextButton(onClick = { unlink = false }) { Text("Abbrechen") } })
         if (busy) LinearProgressIndicator()
         Text(status)
         if (confirm && id != null) AlertDialog(onDismissRequest = { confirm = false },
@@ -176,7 +216,7 @@ class MainActivity : ComponentActivity() {
             text = { Text("Alle ${fixes.size} Punkte der gewählten Strecke einschließlich privater Orte an $ORIGIN senden? Privatzonen werden erst auf dem Server angewandt.") },
             confirmButton = { TextButton(onClick = {
                 confirm = false
-                runRequest { "${web.upload(id, fixes)} neue Punkte gespeichert" }
+                runRequest { "${web.upload(id, fixes, owner)} neue Punkte gespeichert" }
             }) { Text("Hochladen") } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Abbrechen") } })
     }

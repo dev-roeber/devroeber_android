@@ -10,7 +10,8 @@ import android.os.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.UUID
 
-class Tracks(context: Context) : SQLiteOpenHelper(context, "tracks.db", null, 1) {
+class Tracks(context: Context, val owner: String) :
+    SQLiteOpenHelper(context, databaseName(owner), null, 1) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE fixes (track TEXT, time INTEGER, lat REAL, lon REAL, accuracy REAL, PRIMARY KEY(track,time))")
     }
@@ -18,8 +19,10 @@ class Tracks(context: Context) : SQLiteOpenHelper(context, "tracks.db", null, 1)
 
     fun append(id: String, fix: Fix) {
         writableDatabase.execSQL("INSERT INTO fixes VALUES(?,?,?,?,?)",
-            arrayOf(id, fix.time, fix.lat, fix.lon, fix.accuracy))
+            arrayOf<Any>(id, fix.time, fix.lat, fix.lon, fix.accuracy))
     }
+
+    fun delete(id: String) = writableDatabase.delete("fixes", "track=?", arrayOf(id))
 
     fun list(): List<String> = readableDatabase.rawQuery(
         "SELECT track FROM fixes GROUP BY track ORDER BY MAX(time) DESC", null
@@ -40,7 +43,7 @@ class Recorder : Service(), LocationListener {
         val message = MutableStateFlow("Bereit zur Aufnahme")
         val version = MutableStateFlow(0)
     }
-    private val db by lazy { Tracks(this) }
+    private val db = lazy { Tracks(this, Web(applicationContext).workspace()) }
     private val manager by lazy { requireNotNull(getSystemService(LocationManager::class.java)) }
     private var profile = Profile.NORMAL
     private var last: Fix? = null
@@ -85,11 +88,11 @@ class Recorder : Service(), LocationListener {
         val fix = Fix(location.time, location.latitude, location.longitude, location.accuracy)
         if (!fix.accepted(System.currentTimeMillis(), last, profile)) return
         try {
-            db.append(track, fix)
+            db.value.append(track, fix)
             last = fix
             version.value++
             message.value = "Gespeichert · Genauigkeit ±${fix.accuracy.toInt()} m"
-        } catch (_: SQLiteException) {
+        } catch (_: Exception) {
             message.value = "Speichern fehlgeschlagen · Aufnahme gestoppt"
             stopSelf()
         }
@@ -101,7 +104,7 @@ class Recorder : Service(), LocationListener {
     override fun onDestroy() {
         active.value = false
         manager.removeUpdates(this)
-        db.close()
+        if (db.isInitialized()) db.value.close()
         super.onDestroy()
     }
 }
