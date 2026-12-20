@@ -1,8 +1,8 @@
 # Abgleich mit iOS am 20.12.2026
 
-Referenz ist der Tracker auf `main` bei `6ca2e5b` und das [Web-Backend](https://github.com/dev-roeber/LH2GPX_Webseite/tree/e035735/backend/app) bei `e035735`. Der Status beschreibt Quellcode. Eine Geräteabnahme steht aus.
+Referenzen für W3 sind der [iOS-Tracker](https://github.com/dev-roeber/iOS-App/tree/cace9c1) und das [Web-Backend](https://github.com/dev-roeber/LH2GPX_Webseite/tree/142b715/backend/app). Produktiv war am Prüftag noch Web `e035735` aktiv. Der Status beschreibt Quellcode. Eine Geräteabnahme steht aus.
 
-| Bereich | Erste Fassung | Offen bis zur Gleichwertigkeit |
+| Bereich | Entwicklungsstand W3 | Offen bis zur Gleichwertigkeit |
 |---|---|---|
 | Aufnahme | Drei Profile, GPS-Filter, Vordergrunddienst, SQLite | Einzelpunkt, Höhen und Tempo pro Punkt, Live-Einwilligung, Sendetakt, dauerhafte Warteschlange, Wiederholung, Wiederherstellung |
 | Karte | Streckenskizze, Auswahl, Löschen, Zone am Endpunkt | Interaktive Karte, Ebenen, Gelände, frei platzierte Zonen, Fotomarker und Streckendetails |

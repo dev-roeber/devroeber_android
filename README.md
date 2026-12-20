@@ -22,6 +22,12 @@ Punkte bleiben lokal in einer privaten SQLite-Datenbank. Hochladen überträgt s
 
 Kein automatischer Versand, kein automatisches Wiederanlaufen nach Prozessende. Bei einem teilweise erfolgreichen Upload können bereits bestätigte Pakete im Konto vorliegen. Eine Wiederholung nutzt dieselbe Strecken-ID und dieselben Positionsnummern. Lange Strecken werden für die Ansicht vollständig geladen. Reale Geräte, Energiebedarf, Kontowechsel und Kopplung sind vor Freigabe zu prüfen. [Roadmap und Abnahme](ROADMAP.md).
 
+## Build und Abnahme vom 20.12.2026
+
+[Android CI 50588453389](https://github.com/dev-roeber/devroeber_android/actions/runs/50588453389) prüfte den Code bei `bf7aee4` mit Unit-Tests, Debug-Build, Lint und Signaturprüfung. Die SHA-256 der heruntergeladenen APK stimmte mit der zugehörigen Prüfsumme überein. Jeder Build hat eine eigene Prüfsumme. Die öffentliche Vorabversion `v0.1.0-test.1` enthält den älteren Entwicklungsstand vor W3.
+
+Der SQLite-Test unter Robolectric prüft die Fortsetzung nach 2000 von 2001 Punkten und die Trennung von Kontodaten. Der [Test mit zwei Gerätezugängen](https://github.com/dev-roeber/LH2GPX_Webseite/blob/142b715/backend/tests/test_cross_device.py) verwendet simulierte Clients. Die Abnahme mit Android und iPhone steht aus.
+
 ## APK zum Ausprobieren
 
 Im Reiter Actions einen erfolgreichen Android-Lauf mit APK-Schritt öffnen und unter Artifacts die ZIP-Datei LH2GPX-debug herunterladen. Die ZIP enthält LH2GPX-debug.apk und SHA256SUMS. Zum Installieren die APK entpacken und auf dem Android-Gerät öffnen. Der Build ist zum Testen signiert. Bei neuer Debug-Signatur kann Android ein Update ablehnen. Vor einer Deinstallation lokale Aufnahmen sichern. Download-Artefakte bleiben 30 Tage verfügbar.
