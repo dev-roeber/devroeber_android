@@ -16,9 +16,19 @@ class Web(private val context: Context) {
         get() = store.getBoolean("autoPull", false)
         set(value) { store.edit().putBoolean("autoPull", value).apply() }
 
+    var backgroundPull: Boolean
+        get() = store.getBoolean("backgroundPull", false)
+        set(value) {
+            store.edit().putBoolean("backgroundPull", value).apply()
+            WebRefresh.schedule(context, workspace(), value, wifiOnly)
+        }
+
     var wifiOnly: Boolean
         get() = store.getBoolean("wifiOnly", true)
-        set(value) { store.edit().putBoolean("wifiOnly", value).apply() }
+        set(value) {
+            store.edit().putBoolean("wifiOnly", value).apply()
+            if (backgroundPull) WebRefresh.schedule(context, workspace(), true, value)
+        }
 
     private fun checkNetwork() {
         if (!wifiOnly) return
@@ -37,6 +47,7 @@ class Web(private val context: Context) {
     // a disconnected namespace for a new account, even after a process restart.
     fun workspace() = checkNotNull(store.getString("workspace", "initial"))
     fun forget() {
+        backgroundPull = false
         check(store.edit().remove("key").remove("autoPull").remove("wifiOnly").putString("workspace", UUID.randomUUID().toString()).commit())
     }
 
@@ -105,7 +116,7 @@ class Web(private val context: Context) {
         exchange("sync/photos/$client?taken=$taken", "POST", token, bytes.toByteArray(), "image/jpeg")
     }
 
-    fun sync(owner: String, full: Boolean = false, change: Change? = null): String {
+    fun sync(owner: String, full: Boolean = false, change: Change? = null, stopped: () -> Boolean = { false }): String {
         check(workspace() == owner)
         val token = checkNotNull(store.getString("key", null))
         checkNetwork()
@@ -114,9 +125,13 @@ class Web(private val context: Context) {
                 db.invalidate(false)
                 request("sync/" + change.path, change.method, token, change.body)
             }
-            db.refresh(full, { JSONObject(request(it, "GET", token)) }, { JSONArray(request(it, "GET", token)) })
+            fun download(path: String): String {
+                if (stopped()) throw java.io.InterruptedIOException()
+                return request(path, "GET", token)
+            }
+            db.refresh(full, { JSONObject(download(it)) }, { JSONArray(download(it)) })
             val tz = android.net.Uri.encode(java.time.ZoneId.systemDefault().id)
-            val stats = JSONObject(request("sync/stats/0000?tz=$tz", "GET", token))
+            val stats = JSONObject(download("sync/stats/0000?tz=$tz"))
             db.saveStats(stats)
             return "Abgeglichen · ${db.tracks().size} Strecken · ${db.items("photo").size} Fotos · ${db.items("zone").size} Privatzonen"
         }

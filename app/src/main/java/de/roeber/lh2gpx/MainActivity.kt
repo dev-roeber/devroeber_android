@@ -272,6 +272,18 @@ class MainActivity : ComponentActivity() {
                 Text("Webdaten beim App-Start laden", Modifier.weight(1f))
                 Switch(checked = auto, enabled = !busy, onCheckedChange = { web.autoPull = it; auto = it })
             }
+            var background by remember { mutableStateOf(web.backgroundPull) }
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Webdaten im Hintergrund laden")
+                    Text("Etwa alle 6 Stunden, wenn Akku und Speicher ausreichen. Kein Upload.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = background, enabled = !busy, onCheckedChange = {
+                    web.backgroundPull = it
+                    background = it
+                })
+            }
             Button(modifier = Modifier.fillMaxWidth(), enabled = available, onClick = { runRequest { web.sync(owner) } }) { Text("Jetzt abgleichen") }
             OutlinedButton(enabled = available, onClick = { runRequest { web.sync(owner, full = true) } }) {
                 Text("Webdaten neu laden")
@@ -317,7 +329,7 @@ class MainActivity : ComponentActivity() {
                         }) { Text("Foto ${i+1} · " + item.optString("day")) }
                     }
                 }
-                if (remote && id != null) OutlinedButton(enabled = available, onClick = {
+                if (remote) OutlinedButton(enabled = available, onClick = {
                     pending = Change("DELETE", "tracks/" + java.util.UUID.fromString(id.removePrefix("web:")))
                 }) { Text("Strecke im Webkonto löschen") }
             }

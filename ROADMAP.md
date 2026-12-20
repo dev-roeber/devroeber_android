@@ -7,7 +7,7 @@ Referenz ist der Tracker auf `main` bei `6ca2e5b` und das [Web-Backend](https://
 | Aufnahme | Drei Profile, GPS-Filter, Vordergrunddienst, SQLite | Einzelpunkt, Höhen und Tempo pro Punkt, Live-Einwilligung, Sendetakt, dauerhafte Warteschlange, Wiederholung, Wiederherstellung |
 | Karte | Streckenskizze, Auswahl, Löschen, Zone am Endpunkt | Interaktive Karte, Ebenen, Gelände, frei platzierte Zonen, Fotomarker und Streckendetails |
 | Statistik | Kennzahlen je Strecke und Gesamtstatistik im Webkonto | Jahre, Monate, Wochentage, Rekorde, Orte, Verkehrsmittel und Quellen |
-| Konto | Code, Geräteschlüssel, bestätigter Upload, Änderungsfeed mit Löschmarkern, Vollabgleich, WLAN-Regel, Fotos auf Abruf, Zonen und Einheiten | QR-Scan, automatische Wiederholung im Hintergrund, vollständige Fotoverwaltung und weitere Einstellungen |
+| Konto | Code, Geräteschlüssel, bestätigter Upload, Änderungsfeed mit Löschmarkern, Vollabgleich, WLAN-Regel, optionaler Hintergrundabruf, Fotos auf Abruf, Zonen und Einheiten | QR-Scan, automatische Wiederholung bestätigter Uploads im Hintergrund, vollständige Fotoverwaltung und weitere Einstellungen |
 | Dateien | Lokale Aufnahmen | Import von GPX, GeoJSON, KML, Takeout und Export von GPX, GeoJSON, KML, CSV |
 | Bedienung | Vier Tabs, Gelände-Design, Hell/Dunkel und System, Aktivitätsanzeige | Detaillierte Fortschrittsanzeige, TalkBack, Tablet und größere Schrift |
 
