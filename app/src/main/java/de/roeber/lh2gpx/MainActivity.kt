@@ -13,7 +13,13 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import android.os.BatteryManager
+import java.time.Instant
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -37,11 +43,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -166,12 +177,29 @@ class MainActivity : ComponentActivity() {
         var owner by remember { mutableStateOf("") }
         var linked by remember { mutableStateOf(false) }
         var zones by remember { mutableStateOf(emptyList<PrivacyZone>()) }
+        var photos by remember { mutableStateOf(emptyList<WebPhoto>()) }
+        var webTrackIds by remember { mutableStateOf(emptyList<String>()) }
+        var selectedWebTrack by rememberSaveable { mutableStateOf<String?>(null) }
+        var webTrackFixes by remember { mutableStateOf(emptyList<Fix>()) }
+        var webTrackLoading by remember { mutableStateOf(false) }
         var wlanOnly by remember { mutableStateOf(false) }
         var liveSend by remember { mutableStateOf(false) }
         var statsYear by rememberSaveable { mutableIntStateOf(0) }
         var webStats by remember { mutableStateOf<WebStatsSummary?>(null) }
         var webStatsLoading by remember { mutableStateOf(false) }
         var webStatsError by remember { mutableStateOf<String?>(null) }
+        var singleSendStatus by remember { mutableStateOf("") }
+
+        fun loadWebTrack(trackId: String) {
+            selectedWebTrack = trackId
+            webTrackLoading = true
+            scope.launch {
+                webTrackFixes = runCatching {
+                    withContext(Dispatchers.IO) { Web(applicationContext).fetchTrackPoints(trackId) }
+                }.getOrDefault(emptyList())
+                webTrackLoading = false
+            }
+        }
 
         fun loadWebStats(year: Int) {
             if (!linked) return
@@ -200,12 +228,14 @@ class MainActivity : ComponentActivity() {
                 val namespace = web.workspace()
                 val isLinked = web.linked()
                 val savedZ = web.savedZones()
+                val savedP = web.savedPhotos()
+                val savedT = web.savedWebTrackIds()
                 val wOnly = web.wlanOnly()
                 val lSend = web.liveSendEnabled()
                 Tracks(applicationContext, namespace).use { db ->
                     val all = db.list()
                     val id = if (tab == 0) all.firstOrNull() else selection?.takeIf { it in all } ?: all.firstOrNull()
-                    arrayOf(namespace, isLinked, all, id, id?.let { db.read(it) }.orEmpty(), savedZ, wOnly, lSend)
+                    arrayOf(namespace, isLinked, all, id, id?.let { db.read(it) }.orEmpty(), savedZ, wOnly, lSend, savedP, savedT)
                 }
             }
             if (result != null) {
@@ -220,6 +250,10 @@ class MainActivity : ComponentActivity() {
                 zones = result[5] as List<PrivacyZone>
                 wlanOnly = result[6] as Boolean
                 liveSend = result[7] as Boolean
+                @Suppress("UNCHECKED_CAST")
+                photos = result[8] as List<WebPhoto>
+                @Suppress("UNCHECKED_CAST")
+                webTrackIds = result[9] as List<String>
             }
         }
 
@@ -321,12 +355,32 @@ class MainActivity : ComponentActivity() {
                 when (tab) {
                     0 -> RecordingTab(
                         active = active,
+                        linked = linked,
                         message = message,
+                        singleSendStatus = singleSendStatus,
                         mode = mode,
                         onModeChange = { mode = it },
                         distance = distance,
                         durationSec = durationSec,
                         fixes = fixes,
+                        onSendSingle = {
+                            val pt = fixes.lastOrNull()
+                            if (pt != null && linked) {
+                                singleSendStatus = "Sende Standort …"
+                                scope.launch {
+                                    singleSendStatus = try {
+                                        val bm = getSystemService(BatteryManager::class.java)
+                                        val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+                                        withContext(Dispatchers.IO) { Web(applicationContext).sendLive(listOf(pt), pct) }
+                                        "Einzel-Standort erfolgreich gesendet."
+                                    } catch (e: WebError) {
+                                        formatApiError(e.status)
+                                    } catch (_: Exception) {
+                                        "Standort konnte nicht gesendet werden."
+                                    }
+                                }
+                            }
+                        },
                         onToggle = {
                             if (active) {
                                 startService(Intent(this@MainActivity, Recorder::class.java).setAction("stop"))
@@ -347,7 +401,20 @@ class MainActivity : ComponentActivity() {
                         onSelect = { selection = it },
                         fixes = fixes,
                         distance = distance,
-                        durationSec = durationSec
+                        durationSec = durationSec,
+                        linked = linked,
+                        zones = zones,
+                        photos = photos,
+                        webTrackIds = webTrackIds,
+                        selectedWebTrack = selectedWebTrack,
+                        webTrackFixes = webTrackFixes,
+                        webTrackLoading = webTrackLoading,
+                        onSelectWebTrack = ::loadWebTrack,
+                        darkTheme = when (themeMode) {
+                            ThemeMode.DARK -> true
+                            ThemeMode.LIGHT -> false
+                            ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                        }
                     )
 
                     2 -> StatsTab(
@@ -373,10 +440,17 @@ class MainActivity : ComponentActivity() {
                         active = active,
                         linked = linked,
                         zones = zones,
+                        photos = photos,
                         wlanOnly = wlanOnly,
                         liveSend = liveSend,
                         onLinkedChange = { linked = it },
+                        onSnapshotUpdated = { snap ->
+                            zones = snap.zones
+                            photos = snap.photos
+                            webTrackIds = snap.webTrackIds
+                        },
                         onZonesUpdated = { zones = it },
+                        onPhotosUpdated = { photos = it },
                         onWlanOnlyChange = { v ->
                             wlanOnly = v
                             Web(applicationContext).setWlanOnly(v)
@@ -428,14 +502,18 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun RecordingTab(
         active: Boolean,
+        linked: Boolean,
         message: String,
+        singleSendStatus: String,
         mode: Int,
         onModeChange: (Int) -> Unit,
         distance: Double,
         durationSec: Long,
         fixes: List<Fix>,
+        onSendSingle: () -> Unit,
         onToggle: () -> Unit
     ) {
+        var askSingleSend by remember { mutableStateOf(false) }
         // Hero Banner im „Gelände“-Look
         Box(
             modifier = Modifier
@@ -530,6 +608,36 @@ class MainActivity : ComponentActivity() {
                 KpiTile(Modifier.weight(1f), "Letzter Fix", formatTime(fixes.last().time))
                 KpiTile(Modifier.weight(1f), "Ø Genauigkeit", "±${avgAcc.toInt()} m")
             }
+            if (linked) {
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { askSingleSend = true }
+                ) {
+                    Icon(Icons.Filled.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Einzelnen Standort senden")
+                }
+                if (singleSendStatus.isNotEmpty()) {
+                    Text(
+                        singleSendStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+        if (askSingleSend) {
+            AlertDialog(
+                onDismissRequest = { askSingleSend = false },
+                title = { Text("Einzelnen Standort senden?") },
+                text = { Text("Der zuletzt erfasste GPS-Punkt wird verschlüsselt an dein Webkonto übertragen.") },
+                confirmButton = {
+                    Button(onClick = { askSingleSend = false; onSendSingle() }) { Text("Standort senden") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { askSingleSend = false }) { Text("Abbrechen") }
+                }
+            )
         }
     }
 
@@ -571,36 +679,119 @@ class MainActivity : ComponentActivity() {
         onSelect: (String) -> Unit,
         fixes: List<Fix>,
         distance: Double,
-        durationSec: Long
+        durationSec: Long,
+        linked: Boolean,
+        zones: List<PrivacyZone>,
+        photos: List<WebPhoto>,
+        webTrackIds: List<String>,
+        selectedWebTrack: String?,
+        webTrackFixes: List<Fix>,
+        webTrackLoading: Boolean,
+        onSelectWebTrack: (String) -> Unit,
+        darkTheme: Boolean
     ) {
-        TrackSelectorRow(list, current, onSelect)
-        if (fixes.isEmpty()) {
+        var showWebTracks by rememberSaveable { mutableStateOf(false) }
+        var centerTrigger by remember { mutableIntStateOf(0) }
+
+        if (linked && webTrackIds.isNotEmpty()) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    modifier = Modifier.weight(1f),
+                    selected = !showWebTracks,
+                    onClick = { showWebTracks = false },
+                    label = { Text("Lokal (${list.size})") }
+                )
+                FilterChip(
+                    modifier = Modifier.weight(1f),
+                    selected = showWebTracks,
+                    onClick = {
+                        showWebTracks = true
+                        if (selectedWebTrack == null && webTrackIds.isNotEmpty()) {
+                            onSelectWebTrack(webTrackIds.first())
+                        }
+                    },
+                    label = { Text("Webkonto (${webTrackIds.size})") }
+                )
+            }
+        }
+
+        if (showWebTracks && linked) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                webTrackIds.take(25).forEachIndexed { idx, tid ->
+                    FilterChip(
+                        selected = tid == selectedWebTrack,
+                        onClick = { onSelectWebTrack(tid) },
+                        label = { Text("Web #${idx + 1}") }
+                    )
+                }
+            }
+            if (webTrackLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        } else {
+            TrackSelectorRow(list, current, onSelect)
+        }
+
+        val shownFixes = if (showWebTracks && linked) webTrackFixes else fixes
+        val shownDist = remember(shownFixes) { shownFixes.zipWithNext { a, b -> a.distance(b) }.sum() }
+        val shownDur = remember(shownFixes) {
+            if (shownFixes.size >= 2) (shownFixes.last().time - shownFixes.first().time) / 1000L else 0L
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(380.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+        ) {
+            OsmMapView(
+                fixes = shownFixes,
+                zones = zones,
+                photos = photos,
+                darkTheme = darkTheme,
+                centerTrigger = centerTrigger,
+                modifier = Modifier.fillMaxSize()
+            )
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+            ) {
+                TextButton(onClick = { centerTrigger++ }) {
+                    Icon(Icons.Filled.MyLocation, contentDescription = "Zentrieren", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Zentrieren", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        if (shownFixes.isEmpty()) {
             EmptyStateCard(
-                title = "Noch keine Strecke gespeichert",
-                description = "Starte im Tab „Aufnahme“ eine GPS-Aufzeichnung. Deine Strecke erscheint hier sofort als Vorschau."
+                title = if (showWebTracks) "Webkonto-Strecke auswählen" else "Noch keine lokale Strecke",
+                description = if (showWebTracks) "Tippe oben auf eine Webkonto-Strecke oder synchronisiere im Tab „Konto“."
+                else "Starte im Tab „Aufnahme“ eine GPS-Aufzeichnung. Privatzonen (${zones.size}) und Fotos (${photos.size}) sind bereits auf der Karte aktiv."
             )
             return
         }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            KpiTile(Modifier.weight(1f), "Distanz", formatDistance(if (showWebTracks) shownDist else distance))
+            KpiTile(Modifier.weight(1f), "Dauer", formatDuration(if (showWebTracks) shownDur else durationSec))
+        }
         GelaendeCard(
-            title = formatDate(fixes.first().time),
-            subtitle = "${formatDistance(distance)} · ${formatDuration(durationSec)} · ${fixes.size} Punkte"
+            title = formatDate(shownFixes.first().time),
+            subtitle = "${formatTime(shownFixes.first().time)} – ${formatTime(shownFixes.last().time)} · ${shownFixes.size} Punkte"
         ) {
-            RouteCanvas(fixes)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    "Start: ${formatTime(fixes.first().time)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    "Ziel: ${formatTime(fixes.last().time)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.tertiary
-                )
-            }
+            DetailRow("Privatzonen auf Karte", zones.size.toString())
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            DetailRow("Foto-Pins auf Karte", photos.count { it.lat != null && it.lon != null }.toString())
         }
     }
 
@@ -745,10 +936,13 @@ class MainActivity : ComponentActivity() {
         active: Boolean,
         linked: Boolean,
         zones: List<PrivacyZone>,
+        photos: List<WebPhoto>,
         wlanOnly: Boolean,
         liveSend: Boolean,
         onLinkedChange: (Boolean) -> Unit,
+        onSnapshotUpdated: (SyncSnapshot) -> Unit,
         onZonesUpdated: (List<PrivacyZone>) -> Unit,
+        onPhotosUpdated: (List<WebPhoto>) -> Unit,
         onWlanOnlyChange: (Boolean) -> Unit,
         onLiveSendChange: (Boolean) -> Unit,
         themeMode: ThemeMode,
@@ -765,6 +959,55 @@ class MainActivity : ComponentActivity() {
         var askUpload by remember { mutableStateOf(false) }
         var askDisconnect by remember { mutableStateOf(false) }
         var askDelete by remember { mutableStateOf(false) }
+        var askLiveConfirm by remember { mutableStateOf(false) }
+        var zoneRadius by rememberSaveable { mutableIntStateOf(250) }
+
+        val qrLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+            val raw = result.contents ?: return@rememberLauncherForActivityResult
+            val parsed = pairingCode(raw)
+            if (parsed != null) {
+                input = raw
+                isError = false
+                status = "QR-Code erkannt ($parsed). Tippe auf „Gerät koppeln“ zum Bestätigen."
+            } else {
+                isError = true
+                status = "Kein gültiger LH2GPX-Kopplungs-QR-Code."
+            }
+        }
+
+        val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            busy = true
+            isError = false
+            scope.launch {
+                status = try {
+                    withContext(Dispatchers.IO) {
+                        val w = Web(applicationContext)
+                        if (w.wlanOnly() && !w.isWifiConnected()) throw IllegalStateException("Nur im WLAN aktiviert.")
+                        val bytes = PhotoHelper.prepareExifFreeJpeg(applicationContext, uri)
+                            ?: throw IllegalStateException("Foto konnte nicht gelesen werden.")
+                        val lastPt = fixes.lastOrNull()
+                        w.uploadPhoto(
+                            jpegBytes = bytes,
+                            takenIso = Instant.now().toString(),
+                            lat = lastPt?.lat,
+                            lon = lastPt?.lon,
+                            name = "Android-Foto"
+                        )
+                        val snap = w.syncSnapshot()
+                        withContext(Dispatchers.Main) { onSnapshotUpdated(snap) }
+                        "Foto ohne EXIF-Daten ins Webkonto hochgeladen (${snap.photos.size} gesamt)."
+                    }
+                } catch (e: WebError) {
+                    isError = true
+                    formatApiError(e.status)
+                } catch (e: Exception) {
+                    isError = true
+                    e.message ?: "Foto-Upload fehlgeschlagen."
+                }
+                busy = false
+            }
+        }
 
         fun runTask(block: suspend () -> String) {
             busy = true
@@ -793,6 +1036,23 @@ class MainActivity : ComponentActivity() {
         ) {
             if (!linked) {
                 val valid = pairingCode(input) != null
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                    onClick = {
+                        val opts = ScanOptions().apply {
+                            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            setPrompt("LH2GPX Kopplungs-QR-Code scannen")
+                            setBeepEnabled(false)
+                            setOrientationLocked(true)
+                        }
+                        qrLauncher.launch(opts)
+                    }
+                ) {
+                    Icon(Icons.Filled.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("QR-Code scannen")
+                }
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
@@ -842,13 +1102,13 @@ class MainActivity : ComponentActivity() {
                             if (w.wlanOnly() && !w.isWifiConnected()) {
                                 throw IllegalStateException("Sync nur im WLAN aktiviert.")
                             }
-                            val syncedZones = w.syncZones()
-                            withContext(Dispatchers.Main) { onZonesUpdated(syncedZones) }
-                            "Abgleich erfolgreich · ${syncedZones.size} Privatzonen synchronisiert."
+                            val snap = w.syncSnapshot()
+                            withContext(Dispatchers.Main) { onSnapshotUpdated(snap) }
+                            "Abgleich erfolgreich · ${snap.webTrackIds.size} Strecken, ${snap.photos.size} Fotos, ${snap.zones.size} Zonen."
                         }
                     }
                 ) {
-                    Text("Privatzonen & Webkonto synchronisieren (${zones.size})")
+                    Text("Jetzt mit Webkonto abgleichen")
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -859,7 +1119,12 @@ class MainActivity : ComponentActivity() {
                         Text("Live-Standort senden", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         Text("Sendet Position, Genauigkeit & Akku während der Aufnahme.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Switch(checked = liveSend, onCheckedChange = onLiveSendChange)
+                    Switch(
+                        checked = liveSend,
+                        onCheckedChange = { want ->
+                            if (want) askLiveConfirm = true else onLiveSendChange(false)
+                        }
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -908,6 +1173,127 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+
+        // Fotos & Mediathek (wie iOS)
+        if (linked) {
+            GelaendeCard(
+                title = "Fotos & Mediathek (${photos.size})",
+                subtitle = "EXIF-freier Upload (max. 1600 px), verknüpft mit dem aktuellen GPS-Ort."
+            ) {
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                    onClick = {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                ) {
+                    Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Foto auswählen & hochladen")
+                }
+                photos.take(5).forEach { ph ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(ph.name.ifBlank { "Foto" }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(ph.taken.take(16).replace('T', ' '), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                runTask {
+                                    val w = Web(applicationContext)
+                                    w.deletePhoto(ph.id)
+                                    val updated = photos.filterNot { it.id == ph.id }
+                                    withContext(Dispatchers.Main) { onPhotosUpdated(updated) }
+                                    "Foto aus Webkonto gelöscht."
+                                }
+                            }
+                        ) { Text("Löschen", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
+
+            // Privatzonen-Verwaltung (wie iOS)
+            GelaendeCard(
+                title = "Privatzonen (${zones.size})",
+                subtitle = "Blenden Zuhause oder Arbeit auf der Karte, in Freigaben und im GPX-Export aus."
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(100, 250, 500).forEach { r ->
+                        FilterChip(
+                            modifier = Modifier.weight(1f),
+                            selected = zoneRadius == r,
+                            onClick = { zoneRadius = r },
+                            label = { Text("$r m") }
+                        )
+                    }
+                }
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy && fixes.isNotEmpty(),
+                    onClick = {
+                        val pt = fixes.last()
+                        runTask {
+                            val w = Web(applicationContext)
+                            val created = w.createZone(pt.lat, pt.lon, zoneRadius)
+                            val updated = zones + created
+                            withContext(Dispatchers.Main) { onZonesUpdated(updated) }
+                            "Privatzone ($zoneRadius m) am aktuellen Ort angelegt."
+                        }
+                    }
+                ) {
+                    Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (fixes.isEmpty()) "Zuerst GPS-Punkt aufzeichnen" else "Privatzone hier anlegen ($zoneRadius m)")
+                }
+                zones.forEachIndexed { idx, z ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Zone #${idx + 1} · ${z.radiusMetres.toInt()} m",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                runTask {
+                                    val w = Web(applicationContext)
+                                    w.deleteZone(z.id)
+                                    val updated = zones.filterNot { it.id == z.id }
+                                    withContext(Dispatchers.Main) { onZonesUpdated(updated) }
+                                    "Privatzone gelöscht."
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Löschen", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Löschen", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (askLiveConfirm) {
+            AlertDialog(
+                onDismissRequest = { askLiveConfirm = false },
+                title = { Text("Live-Standort aktivieren?") },
+                text = { Text("Während einer aktiven Aufnahme werden Position, Genauigkeit und Akkustand verschlüsselt an dein Webkonto gesendet.") },
+                confirmButton = {
+                    Button(onClick = { askLiveConfirm = false; onLiveSendChange(true) }) { Text("Live senden aktivieren") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { askLiveConfirm = false }) { Text("Abbrechen") }
+                }
+            )
         }
 
         // Darstellung (Theme-Umschalter wie Web & iOS)

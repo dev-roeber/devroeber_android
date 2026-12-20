@@ -55,12 +55,63 @@ class Web(private val appContext: Context) {
         }
     }
 
-    private fun saveZones(zones: List<PrivacyZone>) {
-        val arr = JSONArray()
-        for (z in zones) {
-            arr.put(JSONObject().put("id", z.id).put("lat", z.lat).put("lon", z.lon).put("radius", z.radiusMetres))
+    fun savedPhotos(): List<WebPhoto> {
+        val raw = store.getString("photos_json", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        WebPhoto(
+                            id = o.getString("id"),
+                            name = o.optString("name", ""),
+                            taken = o.optString("taken", ""),
+                            lat = if (o.isNull("lat")) null else o.optDouble("lat"),
+                            lon = if (o.isNull("lon")) null else o.optDouble("lon")
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
         }
-        store.edit().putString("zones_json", arr.toString()).putLong("last_sync_ms", System.currentTimeMillis()).apply()
+    }
+
+    fun savedWebTrackIds(): List<String> {
+        val raw = store.getString("web_tracks_json", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList { for (i in 0 until arr.length()) add(arr.getString(i)) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveSnapshot(snapshot: SyncSnapshot) {
+        val zArr = JSONArray()
+        for (z in snapshot.zones) {
+            zArr.put(JSONObject().put("id", z.id).put("lat", z.lat).put("lon", z.lon).put("radius", z.radiusMetres))
+        }
+        val pArr = JSONArray()
+        for (p in snapshot.photos) {
+            pArr.put(
+                JSONObject()
+                    .put("id", p.id)
+                    .put("name", p.name)
+                    .put("taken", p.taken)
+                    .put("lat", p.lat ?: JSONObject.NULL)
+                    .put("lon", p.lon ?: JSONObject.NULL)
+            )
+        }
+        val tArr = JSONArray()
+        for (t in snapshot.webTrackIds) tArr.put(t)
+        store.edit()
+            .putString("zones_json", zArr.toString())
+            .putString("photos_json", pArr.toString())
+            .putString("web_tracks_json", tArr.toString())
+            .putLong("last_sync_ms", System.currentTimeMillis())
+            .apply()
     }
 
     fun isWifiConnected(): Boolean {
@@ -75,6 +126,8 @@ class Web(private val appContext: Context) {
             store.edit()
                 .remove("key")
                 .remove("zones_json")
+                .remove("photos_json")
+                .remove("web_tracks_json")
                 .remove("last_sync_ms")
                 .putBoolean("live_send", false)
                 .putString("workspace", UUID.randomUUID().toString())
@@ -216,22 +269,35 @@ class Web(private val appContext: Context) {
         )
     }
 
-    fun syncZones(): List<PrivacyZone> {
+    fun syncSnapshot(): SyncSnapshot {
         val zones = linkedMapOf<String, PrivacyZone>()
+        val photos = linkedMapOf<String, WebPhoto>()
+        val tracks = linkedSetOf<String>()
         var after = "0"
         var guardPages = 0
-        while (guardPages++ < 25) {
+        while (guardPages++ < 30) {
             val encAfter = URLEncoder.encode(after, "UTF-8")
             val json = request(method = "GET", path = "sync/changes?after=$encAfter&limit=500", auth = true)
             val changes = json.optJSONArray("changes") ?: JSONArray()
             for (i in 0 until changes.length()) {
                 val item = changes.getJSONObject(i)
-                if (item.optString("kind") != "zone") continue
+                val kind = item.optString("kind")
                 val id = item.optString("id")
-                if (item.optBoolean("deleted", false)) {
-                    zones.remove(id)
-                } else if (item.has("lat") && item.has("lon") && item.has("radius")) {
-                    zones[id] = PrivacyZone(id, item.getDouble("lat"), item.getDouble("lon"), item.getDouble("radius"))
+                val deleted = item.optBoolean("deleted", false)
+                when (kind) {
+                    "zone" -> if (deleted) zones.remove(id) else if (item.has("lat") && item.has("lon") && item.has("radius")) {
+                        zones[id] = PrivacyZone(id, item.getDouble("lat"), item.getDouble("lon"), item.getDouble("radius"))
+                    }
+                    "photo" -> if (deleted) photos.remove(id) else {
+                        photos[id] = WebPhoto(
+                            id = id,
+                            name = item.optString("name", ""),
+                            taken = item.optString("taken", ""),
+                            lat = if (item.isNull("lat")) null else item.optDouble("lat"),
+                            lon = if (item.isNull("lon")) null else item.optDouble("lon")
+                        )
+                    }
+                    "track" -> if (deleted) tracks.remove(id) else if (id.isNotBlank()) tracks.add(id)
                 }
             }
             val more = json.optBoolean("more", false)
@@ -239,9 +305,102 @@ class Web(private val appContext: Context) {
             if (!more || cursor.isBlank() || cursor == after) break
             after = cursor
         }
-        val list = zones.values.toList()
-        saveZones(list)
-        return list
+        val snap = SyncSnapshot(
+            zones = zones.values.toList(),
+            photos = photos.values.toList().reversed(),
+            webTrackIds = tracks.toList().reversed()
+        )
+        saveSnapshot(snap)
+        return snap
+    }
+
+    fun syncZones(): List<PrivacyZone> = syncSnapshot().zones
+
+    fun createZone(lat: Double, lon: Double, radiusMetres: Int): PrivacyZone {
+        val res = request(
+            method = "POST",
+            path = "sync/zones",
+            body = JSONObject().put("lat", lat).put("lon", lon).put("radius", radiusMetres),
+            auth = true
+        )
+        val id = res.optString("id", UUID.randomUUID().toString())
+        return PrivacyZone(id, lat, lon, radiusMetres.toDouble())
+    }
+
+    fun deleteZone(id: String) {
+        request(method = "DELETE", path = "sync/zones/$id", auth = true)
+    }
+
+    fun deleteWebTrack(id: String) {
+        request(method = "DELETE", path = "sync/tracks/$id", auth = true)
+    }
+
+    fun deletePhoto(id: String) {
+        request(method = "DELETE", path = "sync/photos/$id", auth = true)
+    }
+
+    fun uploadPhoto(jpegBytes: ByteArray, takenIso: String, lat: Double?, lon: Double?, name: String): String {
+        val clientId = UUID.randomUUID().toString()
+        val qs = buildString {
+            append("taken=").append(URLEncoder.encode(takenIso, "UTF-8"))
+            if (lat != null && lon != null) {
+                append("&lat=").append(lat).append("&lon=").append(lon)
+            }
+            if (name.isNotBlank()) {
+                append("&name=").append(URLEncoder.encode(name.take(200), "UTF-8"))
+            }
+        }
+        val conn = URL("$ORIGIN/api/v1/sync/photos/$clientId?$qs").openConnection() as HttpsURLConnection
+        try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 15000
+            conn.readTimeout = 45000
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("Origin", ORIGIN)
+            conn.setRequestProperty("X-Web1", "1")
+            conn.setRequestProperty("Authorization", "Bearer " + checkNotNull(store.getString("key", null)))
+            conn.setRequestProperty("Content-Type", "image/jpeg")
+            conn.doOutput = true
+            conn.outputStream.use { it.write(jpegBytes) }
+            if (conn.responseCode !in 200..299) throw WebError(conn.responseCode)
+            val res = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            return res.optString("id", clientId)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun fetchTrackPoints(trackId: String): List<Fix> {
+        val conn = URL("$ORIGIN/api/v1/sync/tracks/$trackId/points?limit=5000").openConnection() as HttpsURLConnection
+        try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 15000
+            conn.readTimeout = 30000
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("Origin", ORIGIN)
+            conn.setRequestProperty("X-Web1", "1")
+            conn.setRequestProperty("Authorization", "Bearer " + checkNotNull(store.getString("key", null)))
+            if (conn.responseCode !in 200..299) throw WebError(conn.responseCode)
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            val out = mutableListOf<Fix>()
+            for (line in text.lineSequence()) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
+                runCatching {
+                    val arr = JSONArray(trimmed)
+                    if (arr.length() >= 3) {
+                        val lat = arr.getDouble(0)
+                        val lon = arr.getDouble(1)
+                        val ts = Instant.parse(arr.getString(2)).toEpochMilli()
+                        val alt = if (arr.length() >= 4 && !arr.isNull(3)) arr.optDouble(3) else null
+                        out.add(Fix(ts, lat, lon, 10f, alt))
+                    }
+                }
+            }
+            return out
+        } finally {
+            conn.disconnect()
+        }
     }
 }
 

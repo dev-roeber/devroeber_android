@@ -10,8 +10,8 @@ android {
         applicationId = "de.roeber.lh2gpx"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "1.0.0"
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -24,7 +24,10 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.04.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.security:security-crypto:1.1.0")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("org.osmdroid:osmdroid-android:6.1.20")
     testImplementation("junit:junit:4.13.2")
 }
