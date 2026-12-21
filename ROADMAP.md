@@ -1,5 +1,17 @@
 # Abgleich mit iOS am 20.12.2026
 
+## Statusabgleich 21.12.2026
+
+**Stand 21.12.2026, 12:42 MEZ:** [PR #5](https://github.com/dev-roeber/devroeber_android/pull/5) gemergt, Main-Code `f7c2ca4b19892d5b7270f8ec5f35663d6987599c`. [Main Android CI](https://github.com/dev-roeber/devroeber_android/actions/runs/50790191934) erfolgreich; signiertes Debug-APK-Artefakt [LH2GPX-debug](https://github.com/dev-roeber/devroeber_android/actions/runs/50790191934/artifacts/17433071607) vorhanden. Keine Play-Veröffentlichung. Web-Release `acd4200`/Schema 29 produktiv.
+
+- O01: bekannte GPS-Genauigkeit wird optional übertragen. Foto-Upload erfindet keine Aufnahmeposition aus dem letzten Streckenpunkt; keine vollständige Foto-/Qualitätsabnahme.
+- O02: lesende Web-Importliste im Konto; kein vollständiges natives Jobmanagement.
+- O03: kontogetrennter SQLite-Webspiegel, transaktionaler Cursor, Tombstones, wiederaufnehmbare Punktseiten, Privatzonen-Invalidierung, getrennte Originalaufzeichnungen. Spiegel ohne 200.000-Punkte-Limit, Ansicht je Strecke weiterhin max. 200.000 Punkte. Manuelle Uploads mit verschlüsseltem konto-/trackbezogenem Fortschrittsjournal und Präfixhash, 409-Konfliktstatus und begrenzte Wiederholung. Kein vollständiger Hintergrund-Outbox-/Foto-/Statistik-/Settings-Spiegel, keine reale Geräteabnahme.
+- O04: sechs feste Profile (Akkuschonend 30 s, Normal 10 s, Sport 5 s, Spaziergang 3 s, Fahrzeug 2 s, Präzision 1 s); individuelle und adaptive Profile, Sensor-/Energie-Engine und vollständige Recovery offen.
+- O01–O04 teilweise umgesetzt; O01–O18 bleiben vor R01–R12. Retest des mobilen Browser-Kartenfehlers und physische Integrationsprüfung offen.
+
+Die nachfolgende Planung und die historischen Umsetzungsschritte bleiben erhalten.
+
 ## Ergänzende plattformübergreifende Optimierungs-Roadmap O01–O18 · 21.12.2026
 
 **Nutzerentscheidung, 21.12.2026:** Alle O01–O18 sind geplante Entwicklungsarbeiten und werden **vor R01–R12** priorisiert. Vollständige gemeinsame [Optimierungs- und Erweiterungsplanung O01–O18](https://github.com/dev-roeber/LH2GPX_Webseite/blob/a75a31ba2d6635edd09d0ad7fb599dd2f9911551/ROADMAP.md) im Web-Roadmap-[PR #110](https://github.com/dev-roeber/LH2GPX_Webseite/pull/110); der Obsidian-Projektstand bleibt kanonisch. Bestehende Anforderungen, frühere Pakete und Historie behalten; überschneidende R-Arbeiten einmal im jeweiligen O-Paket umsetzen und nachweisen. Kritische Sicherheit, Datenintegrität, Datenschutz und notwendige API-/Migrationsvoraussetzungen nicht aufschieben. Keine Implementierungs-, Merge-, Deployment- oder Release-Freigabe. Prüfgrundlage des vorangegangenen Audits: Web fae20c7, iOS 53044e1, Android 8266729. Vor Paketstart aktuellen Main-/Entwicklungsbranch, API-Vertrag, CI und Vault vergleichen.
