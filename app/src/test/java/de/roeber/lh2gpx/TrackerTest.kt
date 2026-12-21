@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TrackerTest {
+    @Test fun splitsPrivacyGapsEvenWhenTimestampsAreClose() {
+        val a = Fix(1000L, 53.0, 8.0, 10f, segment=0, sequence=0)
+        val b = a.copy(time=2000L, lat=53.001, sequence=1)
+        val c = b.copy(time=3000L, lat=53.002, sequence=3)
+        assertEquals(listOf(2, 1), splitFixes(listOf(a,b,c)).map { it.size })
+        assertEquals(0.0, b.distance(c), 0.0)
+    }
+
     @Test fun acceptsOnlyValidAndSpacedFixes() {
         val now = 1_766_000_000_000L
         val first = Fix(now - 20_000, 53.14, 8.21, 12f, 18.5)
