@@ -464,6 +464,11 @@ class MainActivity : ComponentActivity() {
                             linked = it
                         },
                         onSnapshotUpdated = { snap ->
+                            webRequest++
+                            webTrackFixes = emptyList()
+                            selectedWebTrack = null
+                            webTrackLoading = false
+                            webTrackError = null
                             zones = snap.zones
                             photos = snap.photos
                             webTrackIds = snap.webTrackIds
@@ -1007,12 +1012,11 @@ class MainActivity : ComponentActivity() {
                         if (w.wlanOnly() && !w.isWifiConnected()) throw IllegalStateException("Nur im WLAN aktiviert.")
                         val bytes = PhotoHelper.prepareExifFreeJpeg(applicationContext, uri)
                             ?: throw IllegalStateException("Foto konnte nicht gelesen werden.")
-                        val lastPt = fixes.lastOrNull()
                         w.uploadPhoto(
                             jpegBytes = bytes,
                             takenIso = Instant.now().toString(),
-                            lat = lastPt?.lat,
-                            lon = lastPt?.lon,
+                            lat = null,
+                            lon = null,
                             name = "Android-Foto"
                         )
                         val snap = w.syncSnapshot()
