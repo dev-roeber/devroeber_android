@@ -245,7 +245,7 @@ class Web(private val appContext: Context) {
 
     fun fetchStats(year: Int = 0, tz: String = TimeZone.getDefault().id): WebStatsSummary {
         val encTz = URLEncoder.encode(tz, "UTF-8")
-        val json = request(method = "GET", path = "sync/stats/$year?tz=$encTz", auth = true)
+        val json = request(method = "GET", path = "sync/stats/${year.toString().padStart(4, '0')}?tz=$encTz", auth = true)
         val yearsObj = json.optJSONObject("years")
         val years = buildList {
             if (yearsObj != null) {
@@ -274,11 +274,15 @@ class Web(private val appContext: Context) {
         val photos = linkedMapOf<String, WebPhoto>()
         val tracks = linkedSetOf<String>()
         var after = ""
+        val owner = workspace()
+        val token = checkNotNull(store.getString("key", null))
         var guardPages = 0
-        while (guardPages++ < 30) {
+        var complete = false
+        while (guardPages++ < 200) {
+            check(workspace() == owner && store.getString("key", null) == token)
             val path = if (after.isEmpty()) "sync/changes?limit=500"
             else "sync/changes?after=${URLEncoder.encode(after, "UTF-8")}&limit=500"
-            val json = request(method = "GET", path = path, auth = true)
+            val json = request(method = "GET", path = path, auth = true, tokenOverride = token)
             val changes = json.optJSONArray("changes") ?: JSONArray()
             for (i in 0 until changes.length()) {
                 val item = changes.getJSONObject(i)
@@ -303,9 +307,11 @@ class Web(private val appContext: Context) {
             }
             val more = json.optBoolean("more", false)
             val cursor = json.optString("cursor", "")
-            if (!more || cursor.isBlank() || cursor == after) break
+            if (!more) { complete = true; break }
+            check(cursor.isNotBlank() && cursor != after) { "Unvollständiger Abgleich: ungültiger Cursor" }
             after = cursor
         }
+        check(complete && workspace() == owner && store.getString("key", null) == token) { "Abgleich unvollständig; erneut versuchen." }
         val snap = SyncSnapshot(
             zones = zones.values.toList(),
             photos = photos.values.toList().reversed(),
@@ -372,34 +378,42 @@ class Web(private val appContext: Context) {
     }
 
     fun fetchTrackPoints(trackId: String): List<Fix> {
-        val conn = URL("$ORIGIN/api/v1/sync/tracks/$trackId/points?limit=5000").openConnection() as HttpsURLConnection
-        try {
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = 15000
-            conn.readTimeout = 30000
-            conn.requestMethod = "GET"
-            conn.setRequestProperty("Origin", ORIGIN)
-            conn.setRequestProperty("X-Web1", "1")
-            conn.setRequestProperty("Authorization", "Bearer " + checkNotNull(store.getString("key", null)))
-            if (conn.responseCode !in 200..299) throw WebError(conn.responseCode)
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            val out = mutableListOf<Fix>()
-            val rows = JSONArray(text)
+        val id = UUID.fromString(trackId)
+        val owner = workspace()
+        val token = checkNotNull(store.getString("key", null))
+        val out = mutableListOf<Fix>()
+        var cursor = ""
+        while (true) {
+            check(workspace() == owner && store.getString("key", null) == token)
+            val conn = URL("$ORIGIN/api/v1/sync/tracks/$id/points?limit=5000$cursor").openConnection() as HttpsURLConnection
+            val rows = try {
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 15000
+                conn.readTimeout = 30000
+                conn.requestMethod = "GET"
+                conn.setRequestProperty("Origin", ORIGIN)
+                conn.setRequestProperty("X-Web1", "1")
+                conn.setRequestProperty("Authorization", "Bearer $token")
+                if (conn.responseCode !in 200..299) throw WebError(conn.responseCode)
+                JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+            } finally { conn.disconnect() }
+            check(workspace() == owner && store.getString("key", null) == token)
             for (i in 0 until rows.length()) {
-                val arr = rows.optJSONArray(i) ?: continue
-                if (arr.length() >= 5) {
-                    val ts = arr.getDouble(2).toLong()
-                    val lat = arr.getDouble(3)
-                    val lon = arr.getDouble(4)
-                    val alt = if (arr.length() >= 6 && !arr.isNull(5)) arr.optDouble(5) else null
-                    out.add(Fix(ts, lat, lon, 10f, alt))
-                }
+                val arr = rows.getJSONArray(i)
+                val segment = arr.getInt(0)
+                val sequence = arr.getInt(1)
+                val prev = out.lastOrNull()
+                check(prev == null || segment > prev.segment!! || segment == prev.segment && sequence > prev.sequence!!)
+                val alt = if (arr.length() >= 6 && !arr.isNull(5)) arr.getDouble(5) else null
+                out.add(Fix(arr.getLong(2), arr.getDouble(3), arr.getDouble(4), Float.NaN, alt, segment, sequence))
+                check(out.size <= 200000) { "Strecke überschreitet das aktuelle Anzeigelimit." }
             }
-            return out
-        } finally {
-            conn.disconnect()
+            if (rows.length() < 5000) return out
+            val last = out.last()
+            cursor = "&after_segment=${last.segment}&after_seq=${last.sequence}"
         }
     }
+
 }
 
 class WebError(val status: Int) : Exception("HTTP $status")
