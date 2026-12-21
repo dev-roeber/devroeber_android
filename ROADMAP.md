@@ -1,5 +1,44 @@
 # Abgleich mit iOS am 20.12.2026
 
+## Ergänzende plattformübergreifende Optimierungs-Roadmap O01–O18 · 21.12.2026
+
+**Nutzerentscheidung, 21.12.2026:** Alle O01–O18 sind geplante Entwicklungsarbeiten und werden **vor R01–R12** priorisiert. Vollständige gemeinsame [Optimierungs- und Erweiterungsplanung O01–O18](https://github.com/dev-roeber/LH2GPX_Webseite/blob/a75a31ba2d6635edd09d0ad7fb599dd2f9911551/ROADMAP.md) im Web-Roadmap-[PR #110](https://github.com/dev-roeber/LH2GPX_Webseite/pull/110); der Obsidian-Projektstand bleibt kanonisch. Bestehende Anforderungen, frühere Pakete und Historie behalten; überschneidende R-Arbeiten einmal im jeweiligen O-Paket umsetzen und nachweisen. Kritische Sicherheit, Datenintegrität, Datenschutz und notwendige API-/Migrationsvoraussetzungen nicht aufschieben. Keine Implementierungs-, Merge-, Deployment- oder Release-Freigabe. Prüfgrundlage des vorangegangenen Audits: Web fae20c7, iOS 53044e1, Android 8266729. Vor Paketstart aktuellen Main-/Entwicklungsbranch, API-Vertrag, CI und Vault vergleichen.
+
+### Android-Arbeitsumfang (geplant)
+
+| Paket | Beitrag der Android-App |
+|---|---|
+| O01 | GPS-Qualität, Sensorfelder, Quellen, Zeitstempel und Segmente verlustfrei erhalten, markierte Qualitätsprobleme und Originalvergleich. |
+| O02 | Importformate und serverseitigen Jobstatus, Vorschau, Fortschritt, Diagnostik, Wiederaufnahme und Bestandsvergleich in der App. |
+| O03 | W3 selektiv integrieren; persistenter SQLite-Spiegel je Konto, Delta-Feed mit Cursor, Point-Paging inklusive Segment/Sequenz, Löschmarker, stabile IDs, Konflikt- und Retrylogik, WLAN/Mobilfunk, Sync-Cockpit. |
+| O04 | Sieben adaptive Profile, zusätzliche Sensorwerte, Energie-/Speicherbudget, zuverlässige Offline-Aufzeichnung und Recovery; unabhängige Versandjournale. |
+| O05 | Telemetrie, Live-Status, Verbindungs-/Aufzeichnungslücken, mehrere Geräte, getrennte Zustimmung und Freigaben. |
+| O06 | Bestehende native Kartendarstellung erhalten/erweitern, progressive Daten, Serverfilter, Zeitachse/Höhenprofil, Stile, Vergleich und Suche; schwächere Geräte entlasten. |
+| O07 | 3D- und Jahresrückblick-Daten mit Web abstimmen, adaptive geeignete App-/Webdarstellung, reduzierte Bewegung und reale Hardwareabnahme. |
+| O08 | Getrennte Heatmap-Aggregationen (Punktdichte, Dauer, Besuch, Strecke etc.), Filter und Vergleich anhand gemeinsamer serverseitiger Daten. |
+| O09 | Tage/Kalender/Zeitachse, Aufenthalte, Bewegungskorrektur, Lücken, Wetter, Höhenprofil, Fotos und Kartenbezug. |
+| O10 | Gemeinsame Statistik mit Diagrammen, Drill-down, Offline-/Cache-Status, Zeitzone und keine Doppelzählung. |
+| O11 | Orte/Regionen, Reisen, Rekorde, Berichte und definierte geografische Entdeckungsmaße; optionale KI datenschutzgerecht. |
+| O12 | Historische Wetterintegration für ursprünglichen Ort/Zeitpunkt, Einheiten/Provenienz und geeignete Sensoren; keine erfundenen Daten. |
+| O13 | Tatsächliche EXIF-Zeit/GPS verwenden, fehlende Werte kennzeichnen, manuelle Korrektur, optimierter Bild-Upload, Galerien, Alben, Notizen/Favoriten und Sync. |
+| O14 | Auswahl-/Filterexport, gemeinsame Serverjobs, Freigabevorschau, Privatzonen, Ablauf, Widerruf und keine veralteten Exporte. |
+| O15 | Konto- und Gerätespeicher isolieren, Rechte/Sitzungen, Löschungen, Zonen/Cache-Invalidierung und segmenttreue Ansichten/Exporte. |
+| O16 | Gelände in Material 3 erhalten, gemeinsame Begriffe, Tablet, große Schrift, TalkBack, reduzierte Bewegung, Fortschritts-/Fehlerzustände und anpassbares Dashboard. |
+| O17 | App-Vorschauen, konsistente Hilfen und Release Notes; kein Marketingtracking privater GPS-/Kontoaktivität. |
+| O18 | Gemeinsame API-Verträge, Integrations-/Last-/Offline-/Upgrade-/Datenschutz- und Gerätetests, datensparsame Diagnose. |
+
+### Android-spezifische Umsetzungsvoraussetzungen
+
+- O03: im Audit bei `8266729` festgestellte Punkte vor Ausführung erneut prüfen: Jahres-Gesamtstatistik `/sync/stats/0` gegen vereinbarten Caddy/API-Pfad (Gesamtjahr gemäß Vertrag); lange Tracks vollständig paginieren statt auf 5.000 Punkte abschneiden; Segment- und Sequenzinformation bewahren; keine abgeschnittenen Snapshots als vollständigen Erfolg speichern. Kontenwechsel und Löschmarker testen.
+- O03/O04: Live-Puffer persistent, stabile Batch-IDs, Fehler/Timeout/HTTP-Ausfall/Netzwechsel wiederholbar; keine unbemerkte Begrenzung oder Verwerfung ausstehender Punkte. Dauerhafte SQLite-Quellen und Sendebestätigungen sichern; WLAN-Regel systemweit einheitlich.
+- O04: persistenter Tracking-Vordergrunddienst, geeignete WorkManager-Hintergrundübertragung, Benachrichtigung mit Aufzeichnungsdauer/Distanz und Start/Stopp, Homescreen-Widget. Wear OS optional später. Physische Geräte und Betriebssystem-Grenzen respektieren.
+- O13: Fotozeit/-ort aus tatsächlichen Metadaten oder expliziter Korrektur, nicht unbesehen aktuelle Zeit/letzten GPS-Punkt einsetzen; EXIF-Bereinigung für Weitergabe getrennt von Herkunftszuordnung.
+- Abnahme auf echten Android-Handys/Tablets: 24 Stunden Offline unter dokumentierten OS-Bedingungen, Prozessende, Entzug von Rechten, geringer Speicher, Netzwechsel, Energie und lange Strecken, Wiederholung, kein Verlust bestätigter Punkte, keine Duplikate oder unzulässigen Koordinaten. Signierte Debug-APK/CI allein sind kein Store-Release und keine Geräteabnahme.
+
+**Umsetzungsfolge:** 1 O01/O02/O03/O04/O15/O18; 2 O05/O06/O08/O09/O10/O14; 3 O07/O11/O12/O13; 4 O16/O17. Design, Barrierefreiheit und Tests fortlaufend. Danach verbleibende R01–R12-Arbeiten/Release-Abnahme.
+
+---
+
 Referenz ist der Tracker auf `feat/gps-tracker-v0.1` bei `652cdc9` und das [Web-Backend](https://github.com/dev-roeber/LH2GPX_Webseite/tree/5026836/backend/app) bei `5026836`. Der Status beschreibt Quellcode. Eine Geräteabnahme steht aus.
 
 | Bereich | Erste Fassung | Offen bis zur Gleichwertigkeit |
