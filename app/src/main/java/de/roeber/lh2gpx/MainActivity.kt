@@ -182,6 +182,8 @@ class MainActivity : ComponentActivity() {
         var selectedWebTrack by rememberSaveable { mutableStateOf<String?>(null) }
         var webTrackFixes by remember { mutableStateOf(emptyList<Fix>()) }
         var webTrackLoading by remember { mutableStateOf(false) }
+        var webTrackError by remember { mutableStateOf<String?>(null) }
+        var webRequest by remember { mutableIntStateOf(0) }
         var wlanOnly by remember { mutableStateOf(false) }
         var liveSend by remember { mutableStateOf(false) }
         var statsYear by rememberSaveable { mutableIntStateOf(0) }
@@ -193,11 +195,19 @@ class MainActivity : ComponentActivity() {
         fun loadWebTrack(trackId: String) {
             selectedWebTrack = trackId
             webTrackLoading = true
+            webTrackFixes = emptyList()
+            webTrackError = null
+            val epoch = ++webRequest
+            val owner = Web(applicationContext).workspace()
             scope.launch {
-                webTrackFixes = runCatching {
+                val result = runCatching {
                     withContext(Dispatchers.IO) { Web(applicationContext).fetchTrackPoints(trackId) }
-                }.getOrDefault(emptyList())
-                webTrackLoading = false
+                }
+                if (epoch == webRequest && Web(applicationContext).workspace() == owner) {
+                    webTrackFixes = result.getOrDefault(emptyList())
+                    webTrackError = if (result.isFailure) "Strecke nicht vollständig geladen. Bitte erneut versuchen." else null
+                    webTrackLoading = false
+                }
             }
         }
 
@@ -409,6 +419,7 @@ class MainActivity : ComponentActivity() {
                         selectedWebTrack = selectedWebTrack,
                         webTrackFixes = webTrackFixes,
                         webTrackLoading = webTrackLoading,
+                        webTrackError = webTrackError,
                         onSelectWebTrack = ::loadWebTrack,
                         darkTheme = when (themeMode) {
                             ThemeMode.DARK -> true
@@ -443,7 +454,15 @@ class MainActivity : ComponentActivity() {
                         photos = photos,
                         wlanOnly = wlanOnly,
                         liveSend = liveSend,
-                        onLinkedChange = { linked = it },
+                        onLinkedChange = {
+                            webRequest++
+                            webTrackFixes = emptyList()
+                            selectedWebTrack = null
+                            webTrackLoading = false
+                            webTrackError = null
+                            webStats = null
+                            linked = it
+                        },
                         onSnapshotUpdated = { snap ->
                             zones = snap.zones
                             photos = snap.photos
@@ -687,6 +706,7 @@ class MainActivity : ComponentActivity() {
         selectedWebTrack: String?,
         webTrackFixes: List<Fix>,
         webTrackLoading: Boolean,
+        webTrackError: String?,
         onSelectWebTrack: (String) -> Unit,
         darkTheme: Boolean
     ) {
@@ -731,6 +751,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (webTrackLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            webTrackError?.let { Text(it) }
         } else {
             TrackSelectorRow(list, current, onSelect)
         }
