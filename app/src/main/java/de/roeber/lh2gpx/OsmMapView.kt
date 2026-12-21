@@ -84,9 +84,9 @@ fun OsmMapView(
             // Track polyline + start/end markers
             if (fixes.isNotEmpty()) {
                 val geoPts = fixes.map { GeoPoint(it.lat, it.lon) }
-                if (geoPts.size >= 2) {
+                for (section in splitFixes(fixes).filter { it.size >= 2 }) {
                     val line = Polyline(mv).apply {
-                        setPoints(geoPts)
+                        setPoints(section.map { GeoPoint(it.lat, it.lon) })
                         outlinePaint.color = if (darkTheme) AndroidColor.parseColor("#6FD08F") else AndroidColor.parseColor("#1F5E3A")
                         outlinePaint.strokeWidth = 10f
                         outlinePaint.strokeCap = Paint.Cap.ROUND

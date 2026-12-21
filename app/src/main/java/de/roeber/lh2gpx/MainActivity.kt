@@ -182,6 +182,8 @@ class MainActivity : ComponentActivity() {
         var selectedWebTrack by rememberSaveable { mutableStateOf<String?>(null) }
         var webTrackFixes by remember { mutableStateOf(emptyList<Fix>()) }
         var webTrackLoading by remember { mutableStateOf(false) }
+        var webTrackError by remember { mutableStateOf<String?>(null) }
+        var webRequest by remember { mutableIntStateOf(0) }
         var wlanOnly by remember { mutableStateOf(false) }
         var liveSend by remember { mutableStateOf(false) }
         var statsYear by rememberSaveable { mutableIntStateOf(0) }
@@ -193,11 +195,19 @@ class MainActivity : ComponentActivity() {
         fun loadWebTrack(trackId: String) {
             selectedWebTrack = trackId
             webTrackLoading = true
+            webTrackFixes = emptyList()
+            webTrackError = null
+            val epoch = ++webRequest
+            val owner = Web(applicationContext).workspace()
             scope.launch {
-                webTrackFixes = runCatching {
+                val result = runCatching {
                     withContext(Dispatchers.IO) { Web(applicationContext).fetchTrackPoints(trackId) }
-                }.getOrDefault(emptyList())
-                webTrackLoading = false
+                }
+                if (epoch == webRequest && Web(applicationContext).workspace() == owner) {
+                    webTrackFixes = result.getOrDefault(emptyList())
+                    webTrackError = if (result.isFailure) "Strecke nicht vollständig geladen. Bitte erneut versuchen." else null
+                    webTrackLoading = false
+                }
             }
         }
 
@@ -409,6 +419,7 @@ class MainActivity : ComponentActivity() {
                         selectedWebTrack = selectedWebTrack,
                         webTrackFixes = webTrackFixes,
                         webTrackLoading = webTrackLoading,
+                        webTrackError = webTrackError,
                         onSelectWebTrack = ::loadWebTrack,
                         darkTheme = when (themeMode) {
                             ThemeMode.DARK -> true
@@ -443,8 +454,21 @@ class MainActivity : ComponentActivity() {
                         photos = photos,
                         wlanOnly = wlanOnly,
                         liveSend = liveSend,
-                        onLinkedChange = { linked = it },
+                        onLinkedChange = {
+                            webRequest++
+                            webTrackFixes = emptyList()
+                            selectedWebTrack = null
+                            webTrackLoading = false
+                            webTrackError = null
+                            webStats = null
+                            linked = it
+                        },
                         onSnapshotUpdated = { snap ->
+                            webRequest++
+                            webTrackFixes = emptyList()
+                            selectedWebTrack = null
+                            webTrackLoading = false
+                            webTrackError = null
                             zones = snap.zones
                             photos = snap.photos
                             webTrackIds = snap.webTrackIds
@@ -687,6 +711,7 @@ class MainActivity : ComponentActivity() {
         selectedWebTrack: String?,
         webTrackFixes: List<Fix>,
         webTrackLoading: Boolean,
+        webTrackError: String?,
         onSelectWebTrack: (String) -> Unit,
         darkTheme: Boolean
     ) {
@@ -731,6 +756,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (webTrackLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            webTrackError?.let { Text(it) }
         } else {
             TrackSelectorRow(list, current, onSelect)
         }
@@ -957,6 +983,8 @@ class MainActivity : ComponentActivity() {
         var status by remember { mutableStateOf("") }
         var isError by remember { mutableStateOf(false) }
         var askUpload by remember { mutableStateOf(false) }
+        var showImports by remember { mutableStateOf(false) }
+        var importJobs by remember { mutableStateOf(emptyList<String>()) }
         var askDisconnect by remember { mutableStateOf(false) }
         var askDelete by remember { mutableStateOf(false) }
         var askLiveConfirm by remember { mutableStateOf(false) }
@@ -986,12 +1014,11 @@ class MainActivity : ComponentActivity() {
                         if (w.wlanOnly() && !w.isWifiConnected()) throw IllegalStateException("Nur im WLAN aktiviert.")
                         val bytes = PhotoHelper.prepareExifFreeJpeg(applicationContext, uri)
                             ?: throw IllegalStateException("Foto konnte nicht gelesen werden.")
-                        val lastPt = fixes.lastOrNull()
                         w.uploadPhoto(
                             jpegBytes = bytes,
                             takenIso = Instant.now().toString(),
-                            lat = lastPt?.lat,
-                            lon = lastPt?.lon,
+                            lat = null,
+                            lon = null,
                             name = "Android-Foto"
                         )
                         val snap = w.syncSnapshot()
@@ -1110,6 +1137,13 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Text("Jetzt mit Webkonto abgleichen")
                 }
+                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
+                    runTask {
+                        val jobs = Web(applicationContext).importJobs()
+                        withContext(Dispatchers.Main) { importJobs = jobs; showImports = true }
+                        "${jobs.size} Web-Importaufträge geladen."
+                    }
+                }) { Text("Web-Importaufträge") }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1389,6 +1423,16 @@ class MainActivity : ComponentActivity() {
                 },
                 dismissButton = { TextButton(onClick = { askDelete = false }) { Text("Abbrechen") } }
             )
+        }
+
+        if (showImports && linked) {
+            AlertDialog(onDismissRequest = { showImports = false; importJobs = emptyList() },
+                title = { Text("Web-Importaufträge") },
+                text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (importJobs.isEmpty()) Text("Keine Importaufträge.")
+                    importJobs.forEach { Text(it, modifier = Modifier.padding(vertical = 6.dp)) }
+                } },
+                confirmButton = { TextButton(onClick = { showImports = false; importJobs = emptyList() }) { Text("Schließen") } })
         }
 
         if (askDisconnect) {

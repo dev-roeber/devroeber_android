@@ -56,3 +56,12 @@ Referenz ist der Tracker auf `feat/gps-tracker-v0.1` bei `652cdc9` und das [Web-
 2. Mit Testkonto koppeln, bestätigen, ablehnen und widerrufen. Upload bei 1001 Punkten unterbrechen, wiederholen und Punktanzahl sowie Zeitstempel prüfen.
 3. Änderungen, Löschungen und Privatzonen zwischen Android, Web und iOS prüfen. Nach einer Zonenänderung darf keine veraltete Datei in den Export gelangen.
 4. Bedienabläufe, Strecken und Statistiken auf beiden Plattformen mit denselben Testdaten vergleichen. Erst danach Veröffentlichung getrennt entscheiden.
+
+## O03/O04 – erste Umsetzung (21.12.2026)
+Gesamtstatistik-Pfad vierstellig; kontobezogene, vollständig geprüfte Cursor-Pages; Track-Paging bis GUI-Sicherheitsgrenze 200.000 Punkte, Segment-/Sequenzlücken in Karte und Distanz berücksichtigt; sechs feste Aufnahmeprofile, keine vollständig individuelle Konfiguration. Weitere Arbeiten: persistenter inkrementeller SQLite-Spiegel aus W3, Live-Journal/Retry, Fehleranzeige, Sensoren und adaptive Profile, Integration und reale Gerätetests. Keine Store-Veröffentlichung.
+
+## O03 – zweiter Umsetzungsschritt (21.12.2026)
+- W3: kontogetrennter SQLite-Webdatenspiegel mit transaktionalem Cursor, Änderungsjournal, Löschungen und wiederaufnehmbaren Punktseiten; bei Privatzonenänderung werden lokale Strecken invalidiert. Synchronisierte Strecken sind offline lesbar, Originalaufzeichnungen bleiben getrennt. Das Anzeigelimit liegt weiterhin bei 200.000 Punkten pro Strecke; der Spiegel selbst hat dieses Limit nicht.
+- Sync-Uploads übermitteln bekannte GPS-Genauigkeit und fordern expliziten Sequenzkonfliktstatus an. Foto-Uploads verwenden nicht mehr die letzte Streckenposition als vermeintlichen Aufnahmeort.
+- Robolectric-Tests für Wiederaufnahme, Cursor/Transaktion und Trennung übernommen. Ausstehend: CI, physische Geräteprüfung, automatisch geplante Hintergrundübertragung, lokale Fotodateien, Statistik-/Einstellungsspiegel und vollständiges Sync-Cockpit.
+- Web-Importaufträge: lesbare serverseitige Auftragsliste auf dem Konto-Tab. Ausgehende manuelle Track-Uploads erhalten ein verschlüsseltes konto- und trackbezogenes Fortschrittsjournal mit Präfixhash; bestätigte Batches werden beim Wiederanlauf übersprungen, temporäre Fehler begrenzt wiederholt. Vollständige Hintergrund-Outbox und reale Offline-Tests bleiben offen.
