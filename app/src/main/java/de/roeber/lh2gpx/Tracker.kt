@@ -5,7 +5,10 @@ import kotlin.math.*
 enum class Profile(val title: String, val seconds: Int, val metres: Float) {
     ECO("Akkuschonend", 30, 25f),
     NORMAL("Normal", 10, 10f),
-    LIVE("Hochfrequenz", 5, 0f)
+    LIVE("Sport", 5, 0f),
+    WALKING("Spaziergang", 3, 3f),
+    VEHICLE("Fahrzeug", 2, 5f),
+    PRECISION("Präzision", 1, 0f)
 }
 
 data class Fix(
@@ -13,14 +16,29 @@ data class Fix(
     val lat: Double,
     val lon: Double,
     val accuracy: Float,
-    val altitude: Double? = null
+    val altitude: Double? = null,
+    val segment: Int? = null,
+    val sequence: Int? = null
 ) {
     fun accepted(now: Long, previous: Fix?, profile: Profile) =
         lat in -90.0..90.0 && lon in -180.0..180.0 && accuracy in 0f..100f &&
             now - time in -5000L..60000L &&
             (previous == null || time - previous.time >= profile.seconds * 1000L)
 
-    fun distance(other: Fix): Double = haversineMetres(lat, lon, other.lat, other.lon)
+    fun connectedTo(other: Fix): Boolean = other.time >= time && other.time - time <= 300000L &&
+        (segment == null && other.segment == null || segment != null && segment == other.segment && sequence != null && other.sequence == sequence + 1)
+
+    fun distance(other: Fix): Double = if (connectedTo(other)) haversineMetres(lat, lon, other.lat, other.lon) else 0.0
+}
+
+fun splitFixes(fixes: List<Fix>): List<List<Fix>> {
+    val sections = mutableListOf<MutableList<Fix>>()
+    for (fix in fixes) {
+        val last = sections.lastOrNull()?.lastOrNull()
+        if (last == null || !last.connectedTo(fix)) sections.add(mutableListOf(fix))
+        else sections.last().add(fix)
+    }
+    return sections
 }
 
 fun haversineMetres(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
