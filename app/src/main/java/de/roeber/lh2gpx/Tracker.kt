@@ -108,6 +108,7 @@ fun formatDuration(seconds: Long): String {
 }
 
 fun formatApiError(status: Int): String = when (status) {
+    409 -> "GPS-Sequenzkonflikt. Lokale Daten bleiben erhalten; bitte prüfen."
     401 -> "Gerät nicht mehr gekoppelt oder Sitzung abgelaufen (401)."
     403 -> "Freigabe im Webkonto deaktiviert (403). Bitte im Webkonto unter „Geräte verwalten“ prüfen."
     404 -> "Ressource nicht gefunden (404)."

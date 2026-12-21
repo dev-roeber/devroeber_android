@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import java.io.IOException
+import java.security.MessageDigest
 import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
@@ -75,6 +77,9 @@ class Web(private val appContext: Context) {
                 .putString("workspace", UUID.randomUUID().toString())
                 .commit()
         )
+        val cleanup = store.edit()
+        store.all.keys.filter { it.startsWith("upload:$oldOwner:") }.forEach { cleanup.remove(it) }
+        cleanup.commit()
         appContext.deleteDatabase("web-" + databaseName(oldOwner))
     }
 
@@ -130,12 +135,17 @@ class Web(private val appContext: Context) {
         fixes: List<Fix>,
         owner: String,
         onProgress: (batch: Int, totalBatches: Int) -> Unit = { _, _ -> }
-    ): Int {
+    ): Int = synchronized(syncLock) {
         check(workspace() == owner)
         val token = checkNotNull(store.getString("key", null))
         var count = 0
         val batches = fixes.chunked(1000)
-        batches.forEachIndexed { index, batch ->
+        val journalKey = "upload:" + workspace() + ":" + UUID.fromString(id)
+        val journal = store.getString(journalKey, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+        var resume = journal?.optInt("next", 0) ?: 0
+        if (resume !in 0..batches.size) resume = 0
+        var prefix = ByteArray(32)
+        fun payload(index: Int, batch: List<Fix>): JSONObject {
             val points = JSONArray()
             batch.forEach { fix ->
                 val obj = JSONObject()
@@ -146,18 +156,43 @@ class Web(private val appContext: Context) {
                 if (fix.accuracy.isFinite() && fix.accuracy >= 0) obj.put("accuracy_m", fix.accuracy.toDouble())
                 points.put(obj)
             }
+            return JSONObject().put("start", index * 1000).put("points", points)
+        }
+        fun hash(previous: ByteArray, body: JSONObject): ByteArray =
+            MessageDigest.getInstance("SHA-256").apply { update(previous) }.digest(body.toString().toByteArray(Charsets.UTF_8))
+        fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+        for (index in 0 until resume) prefix = hash(prefix, payload(index, batches[index]))
+        if (resume > 0 && hex(prefix) != journal?.optString("hash")) {
+            resume = 0; prefix = ByteArray(32)
+        }
+        count = if (resume > 0) journal?.optInt("stored") ?: 0 else 0
+        batches.forEachIndexed { index, batch ->
+            if (index < resume) { onProgress(index + 1, batches.size); return@forEachIndexed }
+            val body = payload(index,batch)
+            prefix = hash(prefix, body)
+            var attempts = 0
+            var response: JSONObject? = null
+            while (response == null) {
+                check(workspace() == owner && store.getString("key", null) == token)
+                check(!wlanOnly() || isWifiConnected()) { "Sync nur im WLAN aktiviert." }
+                try {
+                    response = request(method = "PUT", path = "sync/tracks/$id?strict=true", body = body, auth = true, tokenOverride = token)
+                    break
+                } catch (error: Exception) {
+                    val retryable = error is IOException || error is WebError && (error.status == 429 || error.status >= 500)
+                    if (!retryable || attempts >= 2) throw error
+                    Thread.sleep(if (error is WebError && error.status == 429) 5000L else 1000L * (1L shl attempts))
+                    attempts++
+                }
+            }
             check(workspace() == owner && store.getString("key", null) == token)
-            val response = request(
-                method = "PUT",
-                path = "sync/tracks/$id?strict=true",
-                body = JSONObject().put("start", index * 1000).put("points", points),
-                auth = true,
-                tokenOverride = token
-            )
-            count += response.optInt("stored", batch.size)
+            count += checkNotNull(response).getInt("stored")
+            check(store.edit().putString(journalKey, JSONObject().put("next",index+1)
+                .put("hash",hex(prefix)).put("stored",count).toString()).commit())
             onProgress(index + 1, batches.size)
         }
-        return count
+        check(store.edit().remove(journalKey).commit())
+        count
     }
 
     fun sendLive(fixes: List<Fix>, batteryPercent: Int?): Int {
@@ -211,6 +246,27 @@ class Web(private val appContext: Context) {
             streak = json.optInt("streak", 0),
             years = years
         )
+    }
+
+    fun importJobs(): List<String> {
+        val owner = workspace()
+        val token = checkNotNull(store.getString("key", null))
+        val response = request("GET", "sync/changes?limit=1&include_imports=true", tokenOverride = token)
+        check(workspace() == owner && store.getString("key", null) == token)
+        val rows = response.optJSONArray("imports") ?: error("Importliste benötigt das neue Web-Backend.")
+        return buildList {
+            for (i in 0 until rows.length()) {
+                val job = rows.getJSONObject(i)
+                val label = when (job.optString("state")) {
+                    "done" -> "Gespeichert"; "failed" -> "Fehlgeschlagen"; "preview" -> "Vorschau"
+                    "upload" -> "Upload"; "queued" -> "Warteschlange"; "running" -> "Verarbeitung"
+                    else -> job.optString("state")
+                }
+                val progress = job.optDouble("progress")
+                val percent = if (progress.isFinite() && label !in listOf("Gespeichert","Fehlgeschlagen")) " · ${(progress.coerceIn(0.0,1.0)*100).toInt()} %" else ""
+                add("${job.optString("name","Import")} · $label$percent · ${job.optLong("points")} Punkte")
+            }
+        }
     }
 
     fun syncSnapshot(): SyncSnapshot = synchronized(syncLock) {

@@ -983,6 +983,8 @@ class MainActivity : ComponentActivity() {
         var status by remember { mutableStateOf("") }
         var isError by remember { mutableStateOf(false) }
         var askUpload by remember { mutableStateOf(false) }
+        var showImports by remember { mutableStateOf(false) }
+        var importJobs by remember { mutableStateOf(emptyList<String>()) }
         var askDisconnect by remember { mutableStateOf(false) }
         var askDelete by remember { mutableStateOf(false) }
         var askLiveConfirm by remember { mutableStateOf(false) }
@@ -1135,6 +1137,13 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Text("Jetzt mit Webkonto abgleichen")
                 }
+                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
+                    runTask {
+                        val jobs = Web(applicationContext).importJobs()
+                        withContext(Dispatchers.Main) { importJobs = jobs; showImports = true }
+                        "${jobs.size} Web-Importaufträge geladen."
+                    }
+                }) { Text("Web-Importaufträge") }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1414,6 +1423,16 @@ class MainActivity : ComponentActivity() {
                 },
                 dismissButton = { TextButton(onClick = { askDelete = false }) { Text("Abbrechen") } }
             )
+        }
+
+        if (showImports && linked) {
+            AlertDialog(onDismissRequest = { showImports = false; importJobs = emptyList() },
+                title = { Text("Web-Importaufträge") },
+                text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (importJobs.isEmpty()) Text("Keine Importaufträge.")
+                    importJobs.forEach { Text(it, modifier = Modifier.padding(vertical = 6.dp)) }
+                } },
+                confirmButton = { TextButton(onClick = { showImports = false; importJobs = emptyList() }) { Text("Schließen") } })
         }
 
         if (askDisconnect) {
