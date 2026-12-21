@@ -15,6 +15,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import com.journeyapps.barcodescanner.ScanContract
@@ -76,6 +82,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -980,6 +988,8 @@ class MainActivity : ComponentActivity() {
         var input by rememberSaveable { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         var uploadProgress by remember { mutableFloatStateOf(0f) }
+        var syncLive by remember { mutableStateOf<SyncLiveProgress?>(null) }
+        var syncStartedMs by remember { mutableLongStateOf(0L) }
         var status by remember { mutableStateOf("") }
         var isError by remember { mutableStateOf(false) }
         var askUpload by remember { mutableStateOf(false) }
@@ -1039,6 +1049,8 @@ class MainActivity : ComponentActivity() {
         fun runTask(block: suspend () -> String) {
             busy = true
             uploadProgress = 0f
+            syncLive = null
+            syncStartedMs = System.currentTimeMillis()
             isError = false
             scope.launch {
                 status = try {
@@ -1052,6 +1064,7 @@ class MainActivity : ComponentActivity() {
                 }
                 busy = false
                 uploadProgress = 0f
+                syncLive = null
             }
         }
 
@@ -1129,7 +1142,9 @@ class MainActivity : ComponentActivity() {
                             if (w.wlanOnly() && !w.isWifiConnected()) {
                                 throw IllegalStateException("Sync nur im WLAN aktiviert.")
                             }
-                            val snap = w.syncSnapshot()
+                            val snap = w.syncSnapshot { prog ->
+                                scope.launch(Dispatchers.Main) { syncLive = prog }
+                            }
                             withContext(Dispatchers.Main) { onSnapshotUpdated(snap) }
                             "Abgleich erfolgreich · ${snap.webTrackIds.size} Strecken, ${snap.photos.size} Fotos, ${snap.zones.size} Zonen."
                         }
@@ -1183,7 +1198,10 @@ class MainActivity : ComponentActivity() {
             }
 
             if (busy) {
-                if (uploadProgress > 0f) {
+                val live = syncLive
+                if (live != null) {
+                    AnimatedSyncProgressCard(progress = live, startedAtMs = syncStartedMs)
+                } else if (uploadProgress > 0f) {
                     LinearProgressIndicator(
                         progress = { uploadProgress },
                         modifier = Modifier.fillMaxWidth()
@@ -1611,6 +1629,150 @@ class MainActivity : ComponentActivity() {
             drawCircle(lineColor, radius = 5.dp.toPx(), center = points.first())
             drawCircle(Color.White, radius = 7.dp.toPx(), center = points.last())
             drawCircle(endColor, radius = 5.dp.toPx(), center = points.last())
+        }
+    }
+
+    @Composable
+    private fun AnimatedSyncProgressCard(progress: SyncLiveProgress, startedAtMs: Long) {
+        val paused = progress.pausedSeconds != null
+        val accent = if (paused) Color(0xFFD97706) else MaterialTheme.colorScheme.primary
+        val transition = rememberInfiniteTransition(label = "syncWave")
+        val w1 by transition.animateFloat(
+            initialValue = 4f, targetValue = 13f,
+            animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse), label = "w1"
+        )
+        val w2 by transition.animateFloat(
+            initialValue = 12f, targetValue = 5f,
+            animationSpec = infiniteRepeatable(tween(640), RepeatMode.Reverse), label = "w2"
+        )
+        val w3 by transition.animateFloat(
+            initialValue = 6f, targetValue = 12f,
+            animationSpec = infiniteRepeatable(tween(580), RepeatMode.Reverse), label = "w3"
+        )
+        val animatedFrac by animateFloatAsState(
+            targetValue = (progress.fraction ?: 0.25f).coerceIn(0.05f, 1f),
+            animationSpec = tween(320), label = "syncFrac"
+        )
+        var elapsedSec by remember { mutableLongStateOf(0L) }
+        LaunchedEffect(startedAtMs) {
+            while (true) {
+                elapsedSec = ((System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)) / 1000L
+                delay(1000L)
+            }
+        }
+        val bytesLabel = when {
+            progress.bytes >= 1_048_576L -> String.format(Locale.GERMANY, "%.1f MB", progress.bytes / 1_048_576.0)
+            progress.bytes >= 1024L -> "${progress.bytes / 1024L} KB"
+            else -> "${progress.bytes} B"
+        }
+        val rateLabel = if (elapsedSec >= 1L && progress.bytes > 0L) {
+            val bps = progress.bytes / elapsedSec
+            if (bps >= 1_048_576L) String.format(Locale.GERMANY, "%.1f MB/s", bps / 1_048_576.0)
+            else "${(bps / 1024L).coerceAtLeast(1L)} KB/s"
+        } else null
+        val steps = listOf("Abgleich", "Strecken", "Fertig")
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Webkonto-Abgleich", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text(progress.phaseTitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (!paused) {
+                            listOf(w1, w2, w3).forEach { h ->
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(h.dp)
+                                        .background(accent, CircleShape)
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = if (paused) "Pause ${progress.pausedSeconds} s"
+                            else progress.fraction?.let { "${(it * 100).toInt()} %" } ?: "Läuft",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = accent
+                        )
+                    }
+                }
+                if (progress.fraction != null && !paused) {
+                    LinearProgressIndicator(
+                        progress = { animatedFrac },
+                        color = accent,
+                        modifier = Modifier.fillMaxWidth().height(7.dp)
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        color = accent,
+                        modifier = Modifier.fillMaxWidth().height(7.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    steps.forEachIndexed { idx, label ->
+                        val active = idx == progress.phaseIndex
+                        val done = idx < progress.phaseIndex || progress.phaseIndex >= 2
+                        val bg = when {
+                            done -> MaterialTheme.colorScheme.primaryContainer
+                            active -> accent.copy(alpha = 0.18f)
+                            else -> MaterialTheme.colorScheme.surface
+                        }
+                        val fg = when {
+                            done -> MaterialTheme.colorScheme.onPrimaryContainer
+                            active -> accent
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Surface(shape = CircleShape, color = bg) {
+                            Text(
+                                text = (if (done) "✓ " else if (active && paused) "⏸ " else if (active) "● " else "○ ") + label,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active || done) FontWeight.SemiBold else FontWeight.Normal,
+                                color = fg
+                            )
+                        }
+                    }
+                }
+                Text(progress.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val metrics = buildList {
+                        if (progress.pages > 0) add("Blöcke" to "${progress.pages}")
+                        if (progress.bytes > 0) add("Daten" to bytesLabel)
+                        if (rateLabel != null) add("Tempo" to rateLabel)
+                        if (elapsedSec >= 1L) add("Dauer" to "${elapsedSec} s")
+                    }
+                    metrics.forEach { (k, v) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                                Text(k, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(v, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
