@@ -107,7 +107,10 @@ class Web(private val appContext: Context) {
                 conn.doOutput = true
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
-            if (conn.responseCode !in 200..299) throw WebError(conn.responseCode)
+            if (conn.responseCode !in 200..299) {
+                val retry = if (conn.responseCode == 429) conn.getHeaderField("Retry-After")?.toIntOrNull()?.coerceIn(1, 90) else null
+                throw WebError(conn.responseCode, retry)
+            }
             val text = conn.inputStream.bufferedReader().use { it.readText() }
             return if (text.isBlank()) JSONObject() else JSONObject(text)
         } finally {
@@ -269,23 +272,71 @@ class Web(private val appContext: Context) {
         }
     }
 
-    fun syncSnapshot(): SyncSnapshot = synchronized(syncLock) {
+    fun syncSnapshot(onProgress: (SyncLiveProgress) -> Unit = {}): SyncSnapshot = synchronized(syncLock) {
         val owner = workspace()
         val token = checkNotNull(store.getString("key", null))
         fun checkOwner() {
             check(workspace() == owner && store.getString("key", null) == token)
             check(!wlanOnly() || isWifiConnected()) { "Sync nur im WLAN aktiviert." }
         }
+        var pages = 0
+        var trackPages = 0
+        var totalBytes = 0L
+        var autoRetries = 0
+        fun <T> withRetry(phaseIndex: Int, block: () -> T): T {
+            while (true) {
+                try {
+                    return block()
+                } catch (e: WebError) {
+                    val wait = e.retryAfterSeconds
+                    if (e.status == 429 && wait != null && autoRetries < 3) {
+                        autoRetries++
+                        for (rem in wait downTo 1) {
+                            onProgress(SyncLiveProgress(
+                                phaseIndex = phaseIndex,
+                                phaseTitle = "Server-Limit · automatische Pause",
+                                detail = "Automatische Fortsetzung in $rem s …",
+                                fraction = null,
+                                pages = pages + trackPages,
+                                bytes = totalBytes,
+                                pausedSeconds = rem
+                            ))
+                            Thread.sleep(1000L)
+                            checkOwner()
+                        }
+                    } else {
+                        throw e
+                    }
+                }
+            }
+        }
+        onProgress(SyncLiveProgress(0, "Änderungen prüfen", "Verbinde mit Webkonto …", 0.08f, 0, 0L))
         Mirror(appContext, owner).use { mirror ->
             mirror.refresh(false, { path ->
                 checkOwner()
-                request("GET", path, tokenOverride = token).also { checkOwner() }
+                withRetry(0) {
+                    request("GET", path, tokenOverride = token).also { res ->
+                        checkOwner()
+                        pages++
+                        totalBytes += res.toString().length.toLong()
+                        onProgress(SyncLiveProgress(0, "Änderungen prüfen", "Änderungsseite $pages geladen …", 0.35f, pages, totalBytes))
+                    }
+                }
             }, { path ->
                 checkOwner()
-                pointPage(path, token).also { checkOwner() }
+                withRetry(1) {
+                    pointPage(path, token).also { arr ->
+                        checkOwner()
+                        trackPages++
+                        totalBytes += arr.toString().length.toLong()
+                        onProgress(SyncLiveProgress(1, "Strecken laden", "Strecken-Block $trackPages geladen …", 0.72f, pages + trackPages, totalBytes))
+                    }
+                }
             })
             checkOwner()
-            snapshot(mirror)
+            val snap = snapshot(mirror)
+            onProgress(SyncLiveProgress(2, "Abgeglichen", "${snap.webTrackIds.size} Strecken · ${snap.photos.size} Fotos · ${snap.zones.size} Zonen", 1f, pages + trackPages, totalBytes))
+            snap
         }
     }
 
@@ -355,7 +406,10 @@ class Web(private val appContext: Context) {
             conn.setRequestProperty("Origin", ORIGIN)
             conn.setRequestProperty("X-Web1", "1")
             conn.setRequestProperty("Authorization", "Bearer $token")
-            if (conn.responseCode !in 200..299) throw WebError(conn.responseCode)
+            if (conn.responseCode !in 200..299) {
+                val retry = if (conn.responseCode == 429) conn.getHeaderField("Retry-After")?.toIntOrNull()?.coerceIn(1, 90) else null
+                throw WebError(conn.responseCode, retry)
+            }
             JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
         } finally { conn.disconnect() }
     }
@@ -374,4 +428,14 @@ class Web(private val appContext: Context) {
 
 }
 
-class WebError(val status: Int) : Exception("HTTP $status")
+data class SyncLiveProgress(
+    val phaseIndex: Int,
+    val phaseTitle: String,
+    val detail: String,
+    val fraction: Float?,
+    val pages: Int,
+    val bytes: Long,
+    val pausedSeconds: Int? = null
+)
+
+class WebError(val status: Int, val retryAfterSeconds: Int? = null) : Exception("HTTP $status")
