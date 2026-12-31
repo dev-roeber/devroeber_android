@@ -12,14 +12,63 @@ class TrackerTest {
         assertEquals(0.0, b.distance(c), 0.0)
     }
 
+    private val now = 1_766_000_000_000L
+    private fun at(seconds: Double, lat: Double = 53.14, accuracy: Float = 12f, height: Double? = null) =
+        Fix(now + (seconds * 1000).toLong(), lat, 8.21, accuracy, height)
+
     @Test fun acceptsOnlyValidAndSpacedFixes() {
-        val now = 1_766_000_000_000L
-        val first = Fix(now - 20_000, 53.14, 8.21, 12f, 18.5)
-        assertTrue(first.accepted(now, null, Profile.NORMAL))
-        assertFalse(Fix(now - 15_000, 53.14, 8.21, 12f).accepted(now, first, Profile.NORMAL))
-        assertTrue(Fix(now - 5_000, 53.141, 8.211, 15f).accepted(now, first, Profile.NORMAL))
-        assertFalse(Fix(now - 5_000, 91.0, 8.21, 12f).accepted(now, null, Profile.NORMAL))
-        assertFalse(Fix(now - 5_000, 53.14, 8.21, 150f).accepted(now, null, Profile.NORMAL))
+        val filter = FixFilter(10, 0f)
+        assertTrue(filter.take(at(0.0), 0, 0))
+        assertFalse(filter.take(at(5.0), 0, 5_000))
+        assertTrue(filter.take(at(10.0), 0, 10_000))
+        assertFalse(filter.take(at(20.0, lat = 91.0), 0, 20_000))
+        assertFalse(filter.take(at(20.0, accuracy = 150f), 0, 20_000))
+        assertFalse("old measurement", filter.take(at(20.0), 61_000, 20_000))
+    }
+
+    @Test fun keepsEveryMeasurementDespiteJitter() {
+        val filter = FixFilter(1, 0f)
+        val taken = (0 until 60).count { filter.take(at(it + if (it % 2 == 0) 0.0 else -0.02), 0, it * 1000L) }
+        assertEquals(60, taken)
+    }
+
+    @Test fun restingPhoneStaysConnected() {
+        val filter = FixFilter(10, 10f)
+        val taken = (0..60).map { at(it * 10.0) }.filter { filter.take(it, 0, it.time - now) }
+        assertEquals("one point every two minutes", 6, taken.size)
+        assertEquals(1, splitFixes(taken).size)
+        assertTrue("movement counts at once", filter.take(at(610.0, lat = 53.141), 0, 610_000))
+    }
+
+    @Test fun otherSourcesOnlyWhileGpsIsSilent() {
+        val filter = FixFilter(5, 0f)
+        assertTrue(filter.take(at(0.0), 0, 0))
+        assertFalse(filter.take(at(10.0), 0, 10_000, gps = false))
+        assertFalse("too coarse", filter.take(at(40.0, accuracy = 80f), 0, 40_000, gps = false))
+        assertTrue(filter.take(at(45.0), 0, 45_000, gps = false))
+    }
+
+    @Test fun countsDistanceAndRealAscentOnly() {
+        val noise = Summary.of((0..20).map { at(it * 10.0, height = 10.0 + it % 2 * 3) })
+        assertEquals(0.0, noise.climb, 0.0)
+        val hill = Summary.of(listOf(0.0, 4.0, 9.0, 21.0, 10.0).mapIndexed { i, h -> at(i * 10.0, 53.14 + i * 0.001, height = h) })
+        assertEquals(21.0, hill.climb, 0.01)
+        assertEquals(11.0, hill.descent, 0.01)
+        assertEquals(444.8, hill.metres, 1.0)
+    }
+
+    @Test fun drawsFewerPointsButTheSameLine() {
+        val line = (0 until 5000).map { at(it * 1.0, 53.0 + it * 0.00001) } + at(5001.0, 53.02).copy(lon = 8.3)
+        val drawn = simplify(line)
+        assertTrue(drawn.size in 3..10)
+        assertEquals(line.first(), drawn.first())
+        assertTrue(line[4999] in drawn)
+    }
+
+    @Test fun readsPhotoTimeWithZone() {
+        assertEquals(1_782_907_200_000L, PhotoHelper.parseTaken("2026:07:01 14:00:00", "+02:00"))
+        assertNull(PhotoHelper.parseTaken("0000:00:00 00:00:00", null))
+        assertNull(PhotoHelper.parseTaken(null, null))
     }
 
     @Test fun parsesPairingCodesAndRejectsMalformedInput() {

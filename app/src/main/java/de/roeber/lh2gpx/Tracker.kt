@@ -2,13 +2,14 @@ package de.roeber.lh2gpx
 
 import kotlin.math.*
 
-enum class Profile(val title: String, val seconds: Int, val metres: Float) {
-    ECO("Akkuschonend", 30, 25f),
-    NORMAL("Normal", 10, 10f),
-    LIVE("Sport", 5, 0f),
-    WALKING("Spaziergang", 3, 3f),
-    VEHICLE("Fahrzeug", 2, 5f),
-    PRECISION("Präzision", 1, 0f)
+enum class Profile(val title: String, val seconds: Int, val metres: Float, val liveSeconds: Int) {
+    ECO("Energiesparend", 30, 25f, 45),
+    NORMAL("Alltag", 10, 10f, 15),
+    LIVE("Sport", 5, 0f, 5),
+    WALKING("Spaziergang", 3, 3f, 5),
+    VEHICLE("Fahrzeug", 2, 5f, 3),
+    PRECISION("Präzision", 1, 0f, 3),
+    INDIVIDUAL("Individuell", 10, 0f, 15)
 }
 
 data class Fix(
@@ -18,17 +19,87 @@ data class Fix(
     val accuracy: Float,
     val altitude: Double? = null,
     val segment: Int? = null,
-    val sequence: Int? = null
+    val sequence: Int? = null,
+    val speed: Float? = null
 ) {
-    fun accepted(now: Long, previous: Fix?, profile: Profile) =
-        lat in -90.0..90.0 && lon in -180.0..180.0 && accuracy in 0f..100f &&
-            now - time in -5000L..60000L &&
-            (previous == null || time - previous.time >= profile.seconds * 1000L)
+    val valid: Boolean
+        get() = lat in -90.0..90.0 && lon in -180.0..180.0 && accuracy in 0f..100f
 
     fun connectedTo(other: Fix): Boolean = other.time >= time && other.time - time <= 300000L &&
         (segment == null && other.segment == null || segment != null && segment == other.segment && sequence != null && other.sequence == sequence + 1)
 
     fun distance(other: Fix): Double = if (connectedTo(other)) haversineMetres(lat, lon, other.lat, other.lon) else 0.0
+}
+
+/** Decides which measurements belong into the recording. */
+class FixFilter(private val seconds: Int, private val metres: Float, var last: Fix? = null) {
+    companion object {
+        /** A resting phone still reports now and then: keeps long stays connected and measurable. */
+        const val REST_MS = 120_000L
+        const val MAX_AGE_MS = 60_000L
+        const val FALLBACK_ACCURACY = 50f
+    }
+
+    /** GPS measurements arrive a few milliseconds early; a strict limit dropped every second one. */
+    private val minimum = seconds * 1000L - minOf(500L, seconds * 200L)
+
+    private var lastGps = Long.MIN_VALUE / 2
+
+    /** [ageMs] and [nowMs] come from the monotonic clock, so a wrong device clock loses no points. */
+    fun take(fix: Fix, ageMs: Long, nowMs: Long, gps: Boolean = true): Boolean {
+        if (!fix.valid || ageMs > MAX_AGE_MS) return false
+        if (gps) lastGps = nowMs
+        else if (fix.accuracy > FALLBACK_ACCURACY || nowMs - lastGps < maxOf(30_000L, seconds * 3000L)) return false
+        val previous = last
+        if (previous != null) {
+            val waited = fix.time - previous.time
+            if (waited < minimum) return false
+            if (waited < REST_MS && haversineMetres(previous.lat, previous.lon, fix.lat, fix.lon) < metres) return false
+        }
+        last = fix
+        return true
+    }
+}
+
+/** Distance and ascent, point by point, so that a long recording never has to be read again. */
+class Summary {
+    var metres = 0.0; private set
+    var climb = 0.0; private set
+    var descent = 0.0; private set
+    private var previous: Fix? = null
+    private var level: Double? = null
+
+    fun copy() = Summary().also {
+        it.metres = metres; it.climb = climb; it.descent = descent; it.previous = previous; it.level = level
+    }
+
+    data class Step(val metres: Double, val climb: Double)
+
+    fun add(fix: Fix): Step {
+        val before = previous
+        previous = fix
+        val way = before?.distance(fix) ?: 0.0
+        if (before != null && !before.connectedTo(fix)) level = null
+        var up = 0.0
+        val height = fix.altitude?.takeIf { it.isFinite() }
+        if (height != null) {
+            val from = level
+            when {
+                from == null -> level = height
+                height - from >= CLIMB_STEP -> { up = height - from; level = height }
+                from - height >= CLIMB_STEP -> { descent += from - height; level = height }
+            }
+        }
+        metres += way
+        climb += up
+        return Step(way, up)
+    }
+
+    companion object {
+        /** GPS heights wobble by several metres; smaller steps are noise, not ascent. */
+        const val CLIMB_STEP = 5.0
+        fun of(fixes: List<Fix>) = Summary().apply { fixes.forEach { add(it) } }
+    }
 }
 
 fun splitFixes(fixes: List<Fix>): List<List<Fix>> {
@@ -39,6 +110,39 @@ fun splitFixes(fixes: List<Fix>): List<List<Fix>> {
         else sections.last().add(fix)
     }
     return sections
+}
+
+/**
+ * Fewer points for drawing (Douglas-Peucker). Tolerance in metres; the stored
+ * recording and all figures keep every point.
+ */
+fun simplify(points: List<Fix>, tolerance: Double = 3.0): List<Fix> {
+    if (points.size < 500) return points
+    val keep = BooleanArray(points.size)
+    keep[0] = true
+    keep[points.lastIndex] = true
+    val open = ArrayDeque<Pair<Int, Int>>().apply { add(0 to points.lastIndex) }
+    while (open.isNotEmpty()) {
+        val (from, to) = open.removeLast()
+        if (to - from < 2) continue
+        val a = points[from]
+        val scale = 111_195.0
+        val east = scale * cos(Math.toRadians(a.lat))
+        val bx = (points[to].lon - a.lon) * east
+        val by = (points[to].lat - a.lat) * scale
+        val length = bx * bx + by * by
+        var far = tolerance
+        var index = -1
+        for (i in from + 1 until to) {
+            val x = (points[i].lon - a.lon) * east
+            val y = (points[i].lat - a.lat) * scale
+            val t = if (length == 0.0) 0.0 else ((x * bx + y * by) / length).coerceIn(0.0, 1.0)
+            val d = hypot(x - t * bx, y - t * by)
+            if (d > far) { far = d; index = i }
+        }
+        if (index > 0) { keep[index] = true; open.add(from to index); open.add(index to to) }
+    }
+    return points.filterIndexed { i, _ -> keep[i] }
 }
 
 fun haversineMetres(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -63,8 +167,10 @@ data class WebPhoto(
 data class SyncSnapshot(
     val zones: List<PrivacyZone>,
     val photos: List<WebPhoto>,
-    val webTrackIds: List<String>
+    val webTracks: List<WebTrack>
 )
+
+data class WebTrack(val id: String, val first: Long, val last: Long, val points: Int)
 
 data class WebStatsSummary(
     val year: Int,
@@ -106,6 +212,10 @@ fun formatDuration(seconds: Long): String {
     val remMin = mins % 60L
     return if (remMin > 0L) "$hrs Std. $remMin Min." else "$hrs Std."
 }
+
+fun formatClock(ms: Long): String =
+    java.time.format.DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.GERMANY)
+        .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(ms))
 
 fun formatApiError(status: Int): String = when (status) {
     409 -> "GPS-Sequenzkonflikt. Lokale Daten bleiben erhalten; bitte prüfen."

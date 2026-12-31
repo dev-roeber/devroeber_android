@@ -11,7 +11,7 @@ private data class Position(val segment: Long, val sequence: Long): Comparable<P
     override fun compareTo(other: Position) = compareValuesBy(this, other, Position::segment, Position::sequence)
 }
 private fun nextCursor(previous: String, cursor: String, more: Boolean): String {
-    require(cursor.isEmpty() || cursor.matches(Regex("[0-9]+[.](track|photo|settings|zone)[.][a-f0-9-]{36}")))
+    require(cursor.isEmpty() || cursor.matches(Regex("[0-9]+[.][a-z_]+[.][a-f0-9-]{36}")))
     require(!more || previous != cursor)
     require(previous.isEmpty() || cursor.isNotEmpty())
     return cursor
@@ -21,6 +21,17 @@ private fun nextCursor(previous: String, cursor: String, more: Boolean): String 
 // was uploaded from this phone. Never treat a download as an outgoing capture.
 class Mirror(context: Context, owner: String) :
     SQLiteOpenHelper(context, "web-" + databaseName(owner), null, 1) {
+    companion object {
+        private const val BULK_FROM = 5
+        private val open = HashMap<String, Mirror>()
+        fun get(context: Context, owner: String): Mirror = synchronized(open) {
+            open.getOrPut(owner) { Mirror(context.applicationContext, owner) }
+        }
+        fun forget(owner: String) = synchronized(open) { open.remove(owner)?.close() }
+    }
+
+    init { setWriteAheadLoggingEnabled(true) }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE state(cursor TEXT, ready INTEGER, updated INTEGER)")
         db.execSQL("INSERT INTO state VALUES('',0,0)")
@@ -40,9 +51,8 @@ class Mirror(context: Context, owner: String) :
     }
 
     fun invalidate(full: Boolean) = transaction {
-        execSQL("UPDATE state SET ready=0")
-        execSQL("DELETE FROM items WHERE kind='stats'")
         if (full) {
+            execSQL("UPDATE state SET ready=0")
             execSQL("DELETE FROM items")
             execSQL("DELETE FROM samples")
             execSQL("UPDATE state SET cursor='',updated=0")
@@ -54,7 +64,49 @@ class Mirror(context: Context, owner: String) :
         it.getString(0)
     }
 
-    fun refresh(full: Boolean, get: (String) -> JSONObject, points: (String) -> JSONArray) {
+    /** Tracks whose points are missing or outdated. They stay hidden until they are complete again. */
+    private fun open(): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM items WHERE dirty=1", null)
+        .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    private fun insert(db: SQLiteDatabase, id: String, rows: JSONArray, after: Position?): Position? {
+        var last = after
+        db.compileStatement("INSERT INTO samples VALUES(?,?,?,?,?,?,?)").use { statement ->
+            for (n in 0 until rows.length()) {
+                val row = rows.getJSONArray(n)
+                val key = Position(row.getLong(0), row.getLong(1))
+                require(last?.let { key > it } != false)
+                val lat = row.getDouble(3)
+                val lon = row.getDouble(4)
+                require(lat in -90.0..90.0 && lon in -180.0..180.0)
+                statement.bindString(1, id)
+                statement.bindLong(2, key.segment)
+                statement.bindLong(3, key.sequence)
+                statement.bindLong(4, row.getLong(2))
+                statement.bindDouble(5, lat)
+                statement.bindDouble(6, lon)
+                if (row.isNull(5)) statement.bindNull(7) else statement.bindDouble(7, row.getDouble(5))
+                statement.executeInsert()
+                last = key
+            }
+        }
+        return last
+    }
+
+    /** One complete track of the collective download. */
+    private fun replace(line: JSONObject) {
+        val id = UUID.fromString(line.getString("track")).toString()
+        transaction {
+            val wanted = rawQuery("SELECT 1 FROM items WHERE kind='track' AND id=? AND dirty=1", arrayOf(id)).use { it.moveToFirst() }
+            if (!wanted) return@transaction
+            delete("samples", "track=?", arrayOf(id))
+            insert(this, id, line.getJSONArray("points"), null)
+            execSQL("UPDATE items SET dirty=0 WHERE kind='track' AND id=?", arrayOf(id))
+        }
+    }
+
+    /** [bulk] delivers all tracks in one answer; anything it leaves open is loaded track by track. */
+    fun refresh(full: Boolean, get: (String) -> JSONObject, points: (String) -> JSONArray,
+                bulk: (((JSONObject) -> Unit) -> Unit)? = null, progress: (Int) -> Unit = {}) {
         invalidate(full)
         var after = cursor()
         do {
@@ -66,7 +118,8 @@ class Mirror(context: Context, owner: String) :
                 for (i in 0 until changes.length()) {
                     val item = changes.getJSONObject(i)
                     val kind = item.getString("kind")
-                    require(kind in setOf("track", "zone", "photo", "settings"))
+                    // A newer server may report more kinds. They must not stop the sync.
+                    if (kind !in setOf("track", "zone", "photo", "settings")) continue
                     val id = UUID.fromString(item.getString("id")).toString()
                     if (kind == "zone") {
                         execSQL("DELETE FROM samples")
@@ -85,7 +138,9 @@ class Mirror(context: Context, owner: String) :
             after = next
         } while (more)
 
+        if (bulk != null && open() > BULK_FROM) bulk(::replace)
         while (true) {
+            progress(open())
             val id = readableDatabase.rawQuery("SELECT id FROM items WHERE dirty=1 LIMIT 1", null)
                 .use { if (it.moveToFirst()) it.getString(0) else null } ?: break
             var last = readableDatabase.rawQuery(
@@ -95,18 +150,7 @@ class Mirror(context: Context, owner: String) :
                 val suffix = last?.let { "&after_segment=${it.segment}&after_seq=${it.sequence}" }.orEmpty()
                 val rows = points("sync/tracks/$id/points?limit=2000$suffix")
                 transaction {
-                    for (n in 0 until rows.length()) {
-                        val row = rows.getJSONArray(n)
-                        val key = Position(row.getLong(0), row.getLong(1))
-                        require(last?.let { key > it } != false)
-                        val lat = row.getDouble(3)
-                        val lon = row.getDouble(4)
-                        require(lat in -90.0..90.0 && lon in -180.0..180.0)
-                        execSQL("INSERT INTO samples VALUES(?,?,?,?,?,?,?)", arrayOf<Any?>(
-                            id, key.segment, key.sequence, row.getLong(2), lat, lon,
-                            if (row.isNull(5)) null else row.getDouble(5)))
-                        last = key
-                    }
+                    last = insert(this, id, rows, last)
                     if (rows.length() < 2000) execSQL("UPDATE items SET dirty=0 WHERE kind='track' AND id=?", arrayOf(id))
                 }
             } while (rows.length() == 2000)
@@ -114,8 +158,18 @@ class Mirror(context: Context, owner: String) :
         writableDatabase.execSQL("UPDATE state SET ready=1,updated=?", arrayOf(System.currentTimeMillis()))
     }
 
-    fun saveStats(stats: JSONObject) {
-        writableDatabase.execSQL("INSERT OR REPLACE INTO items VALUES('stats','all',?,0)", arrayOf(stats.toString()))
+    fun saveStats(year: Int, stats: JSONObject) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO items VALUES('stats',?,?,0)", arrayOf(year.toString(), stats.toString()))
+    }
+
+    fun stats(year: Int): JSONObject? = readableDatabase.rawQuery(
+        "SELECT body FROM items WHERE kind='stats' AND id=?", arrayOf(year.toString())
+    ).use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
+
+    /** Takes over a deletion the server has just confirmed, without waiting for the next sync. */
+    fun remove(kind: String, id: String) = transaction {
+        delete("items", "kind=? AND id=?", arrayOf(kind, id))
+        if (kind == "track") delete("samples", "track=?", arrayOf(id))
     }
 
     fun updated() = readableDatabase.rawQuery("SELECT updated FROM state WHERE ready=1", null)
@@ -126,11 +180,11 @@ class Mirror(context: Context, owner: String) :
     ).use { rows -> buildList { while (rows.moveToNext()) add(JSONObject(rows.getString(0))) } }
 
     fun tracks(): List<String> = readableDatabase.rawQuery(
-        "SELECT track FROM samples,state WHERE ready=1 GROUP BY track ORDER BY MAX(time) DESC", null
+        "SELECT s.track FROM samples s JOIN items i ON i.kind='track' AND i.id=s.track AND i.dirty=0 JOIN state ON ready=1 GROUP BY s.track ORDER BY MAX(s.time) DESC", null
     ).use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
 
     fun read(id: String): List<Fix> = readableDatabase.rawQuery(
-        "SELECT time,lat,lon,seg,seq,alt FROM samples,state WHERE ready=1 AND track=? ORDER BY seg,seq LIMIT 200001",
+        "SELECT time,lat,lon,seg,seq,alt FROM samples,state WHERE ready=1 AND track=? AND EXISTS(SELECT 1 FROM items WHERE kind='track' AND id=track AND dirty=0) ORDER BY seg,seq LIMIT 200001",
         arrayOf(id.removePrefix("web:"))
     ).use { rows -> buildList {
         while (rows.moveToNext()) add(Fix(rows.getLong(0), rows.getDouble(1), rows.getDouble(2),

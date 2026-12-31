@@ -10,10 +10,19 @@ android {
         applicationId = "de.roeber.lh2gpx"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.1"
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 0) + 100
+        versionName = "1.1.0"
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
+    // Without a fixed key every build is signed differently and Android refuses the update.
+    // Uninstalling instead would delete the recordings on the phone.
+    val keystore = System.getenv("LH2GPX_KEYSTORE")?.let(::file)?.takeIf { it.isFile }
+    if (keystore != null) signingConfigs.getByName("debug") {
+        storeFile = keystore
+        storePassword = System.getenv("LH2GPX_KEYSTORE_PASSWORD")
+        keyAlias = "lh2gpx"
+        keyPassword = System.getenv("LH2GPX_KEYSTORE_PASSWORD")
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -26,6 +35,9 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.work:work-runtime:2.10.5")
+    implementation("androidx.core:core-location-altitude:1.0.1")
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
     implementation("androidx.security:security-crypto:1.1.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("org.osmdroid:osmdroid-android:6.1.20")

@@ -15,7 +15,19 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew testDebugUnitTest assembleDebug lintDebug --stacktrace
+      - name: Prepare the fixed signing key
+        env:
+          KEYSTORE: ${{ secrets.LH2GPX_KEYSTORE }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/lh2gpx.p12"
+            echo "LH2GPX_KEYSTORE=$RUNNER_TEMP/lh2gpx.p12" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No fixed signing key. This APK cannot update an installed app."
+          fi
+      - env:
+          LH2GPX_KEYSTORE_PASSWORD: ${{ secrets.LH2GPX_KEYSTORE_PASSWORD }}
+        run: ./gradlew testDebugUnitTest assembleDebug lintDebug --stacktrace
       - name: Verify and package debug APK
         run: |
           cd app/build/outputs/apk/debug
