@@ -1,0 +1,190 @@
+package de.roeber.lh2gpx
+
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.util.UUID
+
+/** Key figures of one local recording, kept up to date while recording. */
+data class TrackInfo(
+    val id: String,
+    val name: String?,
+    val started: Long,
+    val last: Long,
+    val points: Int,
+    val metres: Double,
+    val climb: Double,
+    val finished: Boolean,
+    val uploaded: Int
+) {
+    val seconds: Long get() = (last - started).coerceAtLeast(0) / 1000
+    val pendingUpload: Boolean get() = finished && uploaded < points
+}
+
+/**
+ * Local originals. One shared connection per owner: a second connection of the
+ * user interface used to answer "database is locked", which ended the recording.
+ */
+class Tracks private constructor(context: Context, val owner: String) :
+    SQLiteOpenHelper(context, databaseName(owner), null, 3) {
+
+    companion object {
+        private val open = HashMap<String, Tracks>()
+        fun get(context: Context, owner: String): Tracks = synchronized(open) {
+            open.getOrPut(owner) { Tracks(context.applicationContext, owner) }
+        }
+        internal fun reset() = synchronized(open) { open.values.forEach { it.close() }; open.clear() }
+        private const val FIX_COLUMNS = "time,lat,lon,accuracy,altitude,speed"
+    }
+
+    init { setWriteAheadLoggingEnabled(true) }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE fixes (track TEXT, time INTEGER, lat REAL, lon REAL, accuracy REAL, altitude REAL, speed REAL, PRIMARY KEY(track,time))")
+        createTracks(db)
+    }
+
+    private fun createTracks(db: SQLiteDatabase) = db.execSQL(
+        "CREATE TABLE tracks (id TEXT PRIMARY KEY, name TEXT, started INTEGER NOT NULL, last INTEGER NOT NULL, " +
+            "points INTEGER NOT NULL, metres REAL NOT NULL, climb REAL NOT NULL, finished INTEGER NOT NULL, " +
+            "uploaded INTEGER NOT NULL DEFAULT 0, live INTEGER)"
+    )
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE fixes ADD COLUMN altitude REAL")
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE fixes ADD COLUMN speed REAL")
+            createTracks(db)
+            val ids = db.rawQuery("SELECT DISTINCT track FROM fixes", null).use { rows ->
+                buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+            }
+            ids.forEach { rebuild(db, it, null) }
+        }
+    }
+
+    private fun rebuild(db: SQLiteDatabase, id: String, name: String?) {
+        val fixes = read(db, id)
+        if (fixes.isEmpty()) return
+        val sum = Summary.of(fixes)
+        db.execSQL(
+            "INSERT OR REPLACE INTO tracks(id,name,started,last,points,metres,climb,finished) VALUES(?,?,?,?,?,?,?,1)",
+            arrayOf<Any?>(id, name, fixes.first().time, fixes.last().time, fixes.size, sum.metres, sum.climb)
+        )
+    }
+
+    private fun <T> SQLiteDatabase.transact(block: SQLiteDatabase.() -> T): T {
+        beginTransactionNonExclusive()
+        try {
+            return block().also { setTransactionSuccessful() }
+        } finally { endTransaction() }
+    }
+
+    private fun insert(db: SQLiteDatabase, id: String, fix: Fix) = db.execSQL(
+        "INSERT OR IGNORE INTO fixes(track,$FIX_COLUMNS) VALUES(?,?,?,?,?,?,?)",
+        arrayOf<Any?>(id, fix.time, fix.lat, fix.lon, fix.accuracy, fix.altitude, fix.speed)
+    )
+
+    /** Stores one measurement. [live]: send later points of a new track to the web account. */
+    fun append(id: String, fix: Fix, metres: Double = 0.0, climb: Double = 0.0, live: Boolean = false) {
+        writableDatabase.transact {
+            insert(this, id, fix)
+            execSQL(
+                "INSERT OR IGNORE INTO tracks(id,started,last,points,metres,climb,finished,live) VALUES(?,?,?,0,0,0,0,?)",
+                arrayOf<Any?>(id, fix.time, fix.time, if (live) fix.time - 1 else null)
+            )
+            execSQL(
+                "UPDATE tracks SET last=MAX(last,?),points=points+1,metres=metres+?,climb=climb+?,finished=0 WHERE id=?",
+                arrayOf<Any?>(fix.time, metres, climb, id)
+            )
+        }
+    }
+
+    /** Adds a complete track, for example from a file. */
+    fun import(name: String?, fixes: List<Fix>): String {
+        val id = UUID.randomUUID().toString()
+        writableDatabase.transact {
+            fixes.forEach { insert(this, id, it) }
+            rebuild(this, id, name)
+        }
+        return id
+    }
+
+    fun finish(id: String) = writableDatabase.execSQL("UPDATE tracks SET finished=1 WHERE id=?", arrayOf(id))
+
+    /** After a crash nothing marks a recording as finished; [except] is still running. */
+    fun finishAll(except: String?) =
+        writableDatabase.execSQL("UPDATE tracks SET finished=1 WHERE finished=0 AND id<>?", arrayOf(except.orEmpty()))
+
+    fun rename(id: String, name: String) =
+        writableDatabase.execSQL("UPDATE tracks SET name=? WHERE id=?", arrayOf(name.trim().take(80).ifEmpty { null }, id))
+
+    fun delete(id: String) = writableDatabase.transact {
+        delete("fixes", "track=?", arrayOf(id))
+        delete("tracks", "id=?", arrayOf(id))
+    }
+
+    fun uploaded(id: String, points: Int) =
+        writableDatabase.execSQL("UPDATE tracks SET uploaded=? WHERE id=?", arrayOf<Any>(points, id))
+
+    fun infos(): List<TrackInfo> = readableDatabase.rawQuery(
+        "SELECT id,name,started,last,points,metres,climb,finished,uploaded FROM tracks ORDER BY last DESC", null
+    ).use { rows ->
+        buildList {
+            while (rows.moveToNext()) add(TrackInfo(rows.getString(0), rows.getString(1), rows.getLong(2), rows.getLong(3),
+                rows.getInt(4), rows.getDouble(5), rows.getDouble(6), rows.getInt(7) == 1, rows.getInt(8)))
+        }
+    }
+
+    fun list(): List<String> = infos().map { it.id }
+
+    fun read(id: String, after: Long = Long.MIN_VALUE): List<Fix> = read(readableDatabase, id, after)
+
+    private fun read(db: SQLiteDatabase, id: String, after: Long = Long.MIN_VALUE): List<Fix> = db.rawQuery(
+        "SELECT $FIX_COLUMNS FROM fixes WHERE track=? AND time>? ORDER BY time", arrayOf(id, after.toString())
+    ).use { rows -> buildList(rows.count) { while (rows.moveToNext()) add(fix(rows)) } }
+
+    /** Where the phone was at a moment of a recording: the closest point, at most five minutes away. */
+    fun near(time: Long): Pair<Double, Double>? = readableDatabase.rawQuery(
+        "SELECT lat,lon FROM fixes WHERE time BETWEEN ? AND ? ORDER BY ABS(time-?) LIMIT 1",
+        arrayOf((time - 300_000).toString(), (time + 300_000).toString(), time.toString())
+    ).use { if (it.moveToFirst()) it.getDouble(0) to it.getDouble(1) else null }
+
+    fun latest(id: String): Fix? = readableDatabase.rawQuery(
+        "SELECT $FIX_COLUMNS FROM fixes WHERE track=? ORDER BY time DESC LIMIT 1", arrayOf(id)
+    ).use { if (it.moveToFirst()) fix(it) else null }
+
+    private fun fix(rows: Cursor) = Fix(
+        rows.getLong(0), rows.getDouble(1), rows.getDouble(2), rows.getFloat(3),
+        if (rows.isNull(4)) null else rows.getDouble(4),
+        speed = if (rows.isNull(5)) null else rows.getFloat(5)
+    )
+
+    // The live queue is a position per track inside the originals: nothing waiting
+    // can get lost, neither by a restart nor by days without a connection.
+
+    /** Starts live sending for a running track from now on; earlier points stay private. */
+    fun liveFromNow(id: String) =
+        writableDatabase.execSQL("UPDATE tracks SET live=last WHERE id=? AND live IS NULL", arrayOf(id))
+
+    /** Consent withdrawn: nothing that is still waiting may be sent. */
+    fun liveOff() = writableDatabase.execSQL("UPDATE tracks SET live=NULL")
+
+    fun nextLive(limit: Int = 256): Pair<String, List<Fix>>? {
+        val (id, from) = readableDatabase.rawQuery(
+            "SELECT id,live FROM tracks WHERE live IS NOT NULL AND live<last ORDER BY started LIMIT 1", null
+        ).use { if (it.moveToFirst()) it.getString(0) to it.getLong(1) else return null }
+        val fixes = readableDatabase.rawQuery(
+            "SELECT $FIX_COLUMNS FROM fixes WHERE track=? AND time>? ORDER BY time LIMIT $limit", arrayOf(id, from.toString())
+        ).use { rows -> buildList { while (rows.moveToNext()) add(fix(rows)) } }
+        return if (fixes.isEmpty()) null else id to fixes
+    }
+
+    fun liveSent(id: String, until: Long) = writableDatabase.execSQL(
+        "UPDATE tracks SET live=? WHERE id=? AND live IS NOT NULL AND live<?", arrayOf<Any>(until, id, until)
+    )
+
+    fun liveWaiting(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM tracks t JOIN fixes f ON f.track=t.id AND f.time>t.live WHERE t.live IS NOT NULL AND t.live<t.last", null
+    ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+}

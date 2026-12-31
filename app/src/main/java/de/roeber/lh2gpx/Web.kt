@@ -1,8 +1,10 @@
 package de.roeber.lh2gpx
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.io.IOException
@@ -15,49 +17,48 @@ import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 import org.json.*
 
-@Suppress("DEPRECATION")
-class Web(private val appContext: Context) {
-    private val store = EncryptedSharedPreferences.create(
-        appContext,
-        "device",
-        MasterKey.Builder(appContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-    )
+open class Web(context: Context) {
+    private val appContext: Context = context.applicationContext
+    private val store: SharedPreferences get() = store(appContext)
 
-    fun linked() = store.contains("key")
+    open fun linked() = store.contains("key")
     // Keep the existing local database through the first pairing. Never reuse
     // a disconnected namespace for a new account, even after a process restart.
     fun workspace() = checkNotNull(store.getString("workspace", "initial"))
 
-    fun wlanOnly(): Boolean = store.getBoolean("wlan_only", false)
+    /** Upload finished recordings without asking each time. Null until the owner has decided. */
+    fun autoUploadChoice(): Boolean? = if (store.contains("auto_upload")) store.getBoolean("auto_upload", false) else null
+    fun autoUpload(): Boolean = autoUploadChoice() == true
+    fun setAutoUpload(enabled: Boolean) = store.edit().putBoolean("auto_upload", enabled).apply()
+
+    open fun wlanOnly(): Boolean = store.getBoolean("wlan_only", false)
     fun setWlanOnly(enabled: Boolean) {
         store.edit().putBoolean("wlan_only", enabled).apply()
     }
 
-    fun liveSendEnabled(): Boolean = store.getBoolean("live_send", false)
+    open fun liveSendEnabled(): Boolean = store.getBoolean("live_send", false)
     fun setLiveSendEnabled(enabled: Boolean) {
         store.edit().putBoolean("live_send", enabled).apply()
     }
 
-    fun lastSyncMs(): Long = if (linked()) Mirror(appContext, workspace()).use { it.updated() } else 0L
+    fun lastSyncMs(): Long = if (linked()) Mirror.get(appContext, workspace()).updated() else 0L
 
     private fun snapshot(mirror: Mirror): SyncSnapshot {
         return SyncSnapshot(
             zones = mirror.items("zone").map { o -> PrivacyZone(o.getString("id"), o.getDouble("lat"), o.getDouble("lon"), o.getDouble("radius")) },
             photos = mirror.items("photo").map { o -> WebPhoto(o.getString("id"), o.optString("name", ""), o.optString("taken", ""),
                 if (o.isNull("lat")) null else o.optDouble("lat"), if (o.isNull("lon")) null else o.optDouble("lon")) },
-            webTrackIds = mirror.items("track").map { it.getString("id") }
+            miles = mirror.items("settings").firstOrNull()?.optJSONObject("data")?.optString("units") == "mi",
+            webTracks = mirror.items("track").filter { !it.isNull("first") && it.optInt("points") > 0 }
+                .map { WebTrack(it.getString("id"), it.getDouble("first").toLong(), it.getDouble("last").toLong(), it.getInt("points")) }
+                .sortedByDescending { it.last }
         )
     }
 
-    private fun savedSnapshot() = if (linked()) Mirror(appContext, workspace()).use { snapshot(it) }
-        else SyncSnapshot(emptyList(), emptyList(), emptyList())
-    fun savedZones() = savedSnapshot().zones
-    fun savedPhotos() = savedSnapshot().photos
-    fun savedWebTrackIds() = savedSnapshot().webTrackIds
+    fun savedSnapshot() = if (linked()) snapshot(Mirror.get(appContext, workspace()))
+        else SyncSnapshot(emptyList(), emptyList(), false, emptyList())
 
-    fun isWifiConnected(): Boolean {
+    open fun isWifiConnected(): Boolean {
         val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return true
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
@@ -66,6 +67,8 @@ class Web(private val appContext: Context) {
 
     fun forget() = synchronized(syncLock) {
         val oldOwner = workspace()
+        val fresh = UUID.randomUUID().toString()
+        Mirror.forget(oldOwner)
         check(
             store.edit()
                 .remove("key")
@@ -74,13 +77,17 @@ class Web(private val appContext: Context) {
                 .remove("web_tracks_json")
                 .remove("last_sync_ms")
                 .putBoolean("live_send", false)
-                .putString("workspace", UUID.randomUUID().toString())
+                .remove("auto_upload")
+                .putString("workspace", fresh)
                 .commit()
         )
+        plain(appContext).edit().putString("workspace", fresh).commit()
         val cleanup = store.edit()
         store.all.keys.filter { it.startsWith("upload:$oldOwner:") }.forEach { cleanup.remove(it) }
         cleanup.commit()
         appContext.deleteDatabase("web-" + databaseName(oldOwner))
+        photoFolder(oldOwner).deleteRecursively()
+        Unit
     }
 
     private fun request(
@@ -88,7 +95,8 @@ class Web(private val appContext: Context) {
         path: String,
         body: JSONObject? = null,
         auth: Boolean = true,
-        tokenOverride: String? = null
+        tokenOverride: String? = null,
+        received: (Long) -> Unit = {}
     ): JSONObject {
         val conn = URL("$ORIGIN/api/v1/$path").openConnection() as HttpsURLConnection
         try {
@@ -108,10 +116,10 @@ class Web(private val appContext: Context) {
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
             if (conn.responseCode !in 200..299) {
-                val retry = if (conn.responseCode == 429) conn.getHeaderField("Retry-After")?.toIntOrNull()?.coerceIn(1, 90) else null
-                throw WebError(conn.responseCode, retry)
+                throw WebError(conn.responseCode, retryAfter(conn))
             }
             val text = conn.inputStream.bufferedReader().use { it.readText() }
+            received(text.length.toLong())
             return if (text.isBlank()) JSONObject() else JSONObject(text)
         } finally {
             conn.disconnect()
@@ -150,15 +158,7 @@ class Web(private val appContext: Context) {
         var prefix = ByteArray(32)
         fun payload(index: Int, batch: List<Fix>): JSONObject {
             val points = JSONArray()
-            batch.forEach { fix ->
-                val obj = JSONObject()
-                    .put("lat", fix.lat)
-                    .put("lon", fix.lon)
-                    .put("time", Instant.ofEpochMilli(fix.time).toString())
-                fix.altitude?.let { if (it.isFinite()) obj.put("altitude", it) }
-                if (fix.accuracy.isFinite() && fix.accuracy >= 0) obj.put("accuracy_m", fix.accuracy.toDouble())
-                points.put(obj)
-            }
+            batch.forEach { points.put(point(it)) }
             return JSONObject().put("start", index * 1000).put("points", points)
         }
         fun hash(previous: ByteArray, body: JSONObject): ByteArray =
@@ -177,14 +177,14 @@ class Web(private val appContext: Context) {
             var response: JSONObject? = null
             while (response == null) {
                 check(workspace() == owner && store.getString("key", null) == token)
-                check(!wlanOnly() || isWifiConnected()) { "Sync nur im WLAN aktiviert." }
+                check(!wlanOnly() || isWifiConnected()) { "Nur im WLAN erlaubt. Bitte mit WLAN verbinden oder die Regel ausschalten." }
                 try {
                     response = request(method = "PUT", path = "sync/tracks/$id?strict=true", body = body, auth = true, tokenOverride = token)
                     break
                 } catch (error: Exception) {
                     val retryable = error is IOException || error is WebError && (error.status == 429 || error.status >= 500)
                     if (!retryable || attempts >= 2) throw error
-                    Thread.sleep(if (error is WebError && error.status == 429) 5000L else 1000L * (1L shl attempts))
+                    Thread.sleep(if (error is WebError && error.status == 429) (error.retryAfterSeconds ?: 5) * 1000L else 1000L * (1L shl attempts))
                     attempts++
                 }
             }
@@ -195,61 +195,91 @@ class Web(private val appContext: Context) {
             onProgress(index + 1, batches.size)
         }
         check(store.edit().remove(journalKey).commit())
+        Tracks.get(appContext, owner).uploaded(id, fixes.size)
         count
     }
 
-    fun sendLive(fixes: List<Fix>, batteryPercent: Int?): Int {
-        if (fixes.isEmpty() || !linked()) return 0
-        var sent = 0
-        for (chunk in fixes.chunked(256)) {
-            val arr = JSONArray()
-            for (fix in chunk) {
-                val obj = JSONObject()
-                    .put("lat", fix.lat)
-                    .put("lon", fix.lon)
-                    .put("time", Instant.ofEpochMilli(fix.time).toString())
-                fix.altitude?.let { if (it.isFinite()) obj.put("altitude", it) }
-                if (fix.accuracy.isFinite() && fix.accuracy >= 0) obj.put("accuracy_m", fix.accuracy.toDouble())
-                arr.put(obj)
-            }
-            val body = JSONObject()
-                .put("batch", UUID.randomUUID().toString())
-                .put("consent", true)
-                .put("points", arr)
-            if (batteryPercent != null && batteryPercent in 0..100) {
-                body.put("battery_percent", batteryPercent)
-            }
-            request(method = "POST", path = "live/ingest", body = body, auth = true)
-            sent += chunk.size
-        }
-        return sent
+    /** One package of a recording. The same points always carry the same id, so a repeated package counts once. */
+    open fun sendLive(track: String, fixes: List<Fix>) {
+        require(fixes.size in 1..256)
+        val id = UUID.nameUUIDFromBytes("$track:${fixes.first().time}:${fixes.last().time}:${fixes.size}".toByteArray())
+        val body = JSONObject().put("batch", id.toString()).put("consent", true)
+            .put("points", JSONArray().apply { fixes.forEach { put(point(it)) } })
+        // The charge belongs to the present, not to a package recorded hours ago.
+        if (System.currentTimeMillis() - fixes.last().time < 300_000L) battery()?.let { body.put("battery_percent", it) }
+        request(method = "POST", path = "live/ingest", body = body)
     }
 
-    fun fetchStats(year: Int = 0, tz: String = TimeZone.getDefault().id): WebStatsSummary {
+    private fun battery(): Int? = appContext.getSystemService(BatteryManager::class.java)
+        ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+
+    private fun point(fix: Fix) = JSONObject()
+        .put("lat", fix.lat)
+        .put("lon", fix.lon)
+        .put("time", Instant.ofEpochMilli(fix.time).toString()).apply {
+            fix.altitude?.let { if (it.isFinite() && it in -12000.0..100000.0) put("altitude", it) }
+            if (fix.accuracy.isFinite() && fix.accuracy >= 0) put("accuracy_m", fix.accuracy.toDouble())
+        }
+
+    /** Uploads every finished recording the account does not have yet. Already known points are skipped there. */
+    fun uploadFinished(): Int {
+        val owner = workspace()
+        val tracks = Tracks.get(appContext, owner)
+        val waiting = tracks.infos().filter { it.pendingUpload }.reversed()
+        for (info in waiting) {
+            val fixes = tracks.read(info.id)
+            if (fixes.isEmpty()) continue
+            try { upload(info.id, fixes, owner) }
+            catch (e: WebError) { if (e.status != 409) throw e } // shown in the account tab, others go on
+        }
+        return waiting.size
+    }
+
+    fun fetchStats(year: Int = 0, tz: String = TimeZone.getDefault().id): YearStats {
+        val owner = workspace()
         val encTz = URLEncoder.encode(tz, "UTF-8")
         val json = request(method = "GET", path = "sync/stats/${year.toString().padStart(4, '0')}?tz=$encTz", auth = true)
-        val yearsObj = json.optJSONObject("years")
-        val years = buildList {
-            if (yearsObj != null) {
-                val keys = yearsObj.keys()
-                while (keys.hasNext()) {
-                    keys.next().toIntOrNull()?.let { add(it) }
-                }
-            }
-        }.sortedDescending()
-        return WebStatsSummary(
-            year = json.optInt("year", year),
-            metres = json.optLong("metres", 0L),
-            seconds = json.optLong("seconds", 0L),
-            climb = json.optLong("climb", 0L),
-            points = json.optLong("points", 0L),
-            tracks = json.optInt("tracks", 0),
-            activeDays = json.optInt("active_days", 0),
-            photos = json.optInt("photos", 0),
-            streak = json.optInt("streak", 0),
-            years = years
-        )
+        check(workspace() == owner && linked()) { "Das Konto wurde inzwischen gewechselt." }
+        Mirror.get(appContext, owner).saveStats(year, json)
+        return YearStats(json)
     }
+
+    /** Last received statistics, also without a connection. */
+    fun savedStats(year: Int): YearStats? = if (linked()) Mirror.get(appContext, workspace()).stats(year)?.let(::YearStats) else null
+
+    private fun photoFolder(owner: String) = java.io.File(appContext.cacheDir, "photos/$owner")
+
+    fun photo(id: String): ByteArray {
+        val folder = photoFolder(workspace())
+        val file = java.io.File(folder, UUID.fromString(id).toString())
+        if (file.isFile) return file.readBytes()
+        check(!wlanOnly() || isWifiConnected()) { "Nur im WLAN erlaubt." }
+        val conn = URL("$ORIGIN/api/v1/sync/photos/${file.name}").openConnection() as HttpsURLConnection
+        val bytes = try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 15000
+            conn.readTimeout = 30000
+            conn.setRequestProperty("Origin", ORIGIN)
+            conn.setRequestProperty("X-Web1", "1")
+            conn.setRequestProperty("Authorization", "Bearer " + checkNotNull(store.getString("key", null)))
+            if (conn.responseCode != 200) throw WebError(conn.responseCode, retryAfter(conn))
+            conn.inputStream.use { it.readBytes() }
+        } finally { conn.disconnect() }
+        folder.mkdirs()
+        val part = java.io.File.createTempFile("photo", null, folder)
+        part.writeBytes(bytes)
+        part.renameTo(file)
+        return bytes
+    }
+
+    /** The unit is an account setting and applies to website and both apps. */
+    fun setMiles(miles: Boolean) {
+        request("PUT", "sync/settings", JSONObject().put("units", if (miles) "mi" else "km"))
+    }
+
+    /** All tracks of a period for the overview map, thinned for drawing. */
+    fun overview(from: Long, until: Long): List<List<Fix>> =
+        if (linked()) Mirror.get(appContext, workspace()).overview(from, until) else emptyList()
 
     fun importJobs(): List<String> {
         val owner = workspace()
@@ -277,7 +307,7 @@ class Web(private val appContext: Context) {
         val token = checkNotNull(store.getString("key", null))
         fun checkOwner() {
             check(workspace() == owner && store.getString("key", null) == token)
-            check(!wlanOnly() || isWifiConnected()) { "Sync nur im WLAN aktiviert." }
+            check(!wlanOnly() || isWifiConnected()) { "Nur im WLAN erlaubt. Bitte mit WLAN verbinden oder die Regel ausschalten." }
         }
         var pages = 0
         var trackPages = 0
@@ -311,31 +341,42 @@ class Web(private val appContext: Context) {
             }
         }
         onProgress(SyncLiveProgress(0, "Änderungen prüfen", "Verbinde mit Webkonto …", 0.08f, 0, 0L))
-        Mirror(appContext, owner).use { mirror ->
+        Mirror.get(appContext, owner).let { mirror ->
             mirror.refresh(false, { path ->
                 checkOwner()
                 withRetry(0) {
-                    request("GET", path, tokenOverride = token).also { res ->
+                    request("GET", path, tokenOverride = token) { totalBytes += it }.also {
                         checkOwner()
                         pages++
-                        totalBytes += res.toString().length.toLong()
-                        onProgress(SyncLiveProgress(0, "Änderungen prüfen", "Änderungsseite $pages geladen …", 0.35f, pages, totalBytes))
+                                                onProgress(SyncLiveProgress(0, "Änderungen prüfen", "Änderungsseite $pages geladen …", 0.35f, pages, totalBytes))
                     }
                 }
             }, { path ->
                 checkOwner()
                 withRetry(1) {
-                    pointPage(path, token).also { arr ->
+                    pointPage(path, token) { totalBytes += it }.also {
                         checkOwner()
                         trackPages++
-                        totalBytes += arr.toString().length.toLong()
-                        onProgress(SyncLiveProgress(1, "Strecken laden", "Strecken-Block $trackPages geladen …", 0.72f, pages + trackPages, totalBytes))
+                        onProgress(SyncLiveProgress(1, "Strecken laden", "Strecken-Block $trackPages geladen …", null, pages + trackPages, totalBytes))
                     }
                 }
+            }, { store ->
+                checkOwner()
+                try {
+                    everyTrack(token) { line, bytes ->
+                        checkOwner()
+                        store(line)
+                        trackPages++
+                        totalBytes += bytes
+                        if (trackPages % 20 == 0) onProgress(SyncLiveProgress(1, "Strecken laden", "$trackPages Strecken geladen …", null, pages + trackPages, totalBytes))
+                    }
+                } catch (e: WebError) {
+                    if (e.status == 401) throw e // otherwise go on track by track
+                } catch (_: IOException) { /* what has arrived stays, the rest follows track by track */ }
             })
             checkOwner()
             val snap = snapshot(mirror)
-            onProgress(SyncLiveProgress(2, "Abgeglichen", "${snap.webTrackIds.size} Strecken · ${snap.photos.size} Fotos · ${snap.zones.size} Zonen", 1f, pages + trackPages, totalBytes))
+            onProgress(SyncLiveProgress(2, "Abgeglichen", "${snap.webTracks.size} Strecken · ${snap.photos.size} Fotos · ${snap.zones.size} Zonen", 1f, pages + trackPages, totalBytes))
             snap
         }
     }
@@ -355,14 +396,18 @@ class Web(private val appContext: Context) {
 
     fun deleteZone(id: String) {
         request(method = "DELETE", path = "sync/zones/$id", auth = true)
+        Mirror.get(appContext, workspace()).remove("zone", id)
     }
 
     fun deleteWebTrack(id: String) {
         request(method = "DELETE", path = "sync/tracks/$id", auth = true)
+        Mirror.get(appContext, workspace()).remove("track", id)
     }
 
     fun deletePhoto(id: String) {
         request(method = "DELETE", path = "sync/photos/$id", auth = true)
+        Mirror.get(appContext, workspace()).remove("photo", id)
+        java.io.File(photoFolder(workspace()), id).delete()
     }
 
     fun uploadPhoto(jpegBytes: ByteArray, takenIso: String, lat: Double?, lon: Double?, name: String): String {
@@ -396,35 +441,73 @@ class Web(private val appContext: Context) {
         }
     }
 
-    private fun pointPage(path: String, token: String): JSONArray {
+    private fun <T> download(path: String, token: String, read: (java.io.BufferedReader) -> T): T {
         val conn = URL("$ORIGIN/api/v1/$path").openConnection() as HttpsURLConnection
         return try {
             conn.instanceFollowRedirects = false
             conn.connectTimeout = 15000
-            conn.readTimeout = 30000
-            conn.requestMethod = "GET"
+            conn.readTimeout = 60000
             conn.setRequestProperty("Origin", ORIGIN)
             conn.setRequestProperty("X-Web1", "1")
             conn.setRequestProperty("Authorization", "Bearer $token")
-            if (conn.responseCode !in 200..299) {
-                val retry = if (conn.responseCode == 429) conn.getHeaderField("Retry-After")?.toIntOrNull()?.coerceIn(1, 90) else null
-                throw WebError(conn.responseCode, retry)
-            }
-            JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+            if (conn.responseCode !in 200..299) throw WebError(conn.responseCode, retryAfter(conn))
+            conn.inputStream.bufferedReader().use(read)
         } finally { conn.disconnect() }
     }
+
+    private fun retryAfter(conn: HttpsURLConnection): Int? =
+        if (conn.responseCode == 429) conn.getHeaderField("Retry-After")?.toIntOrNull()?.coerceIn(1, 90) else null
+
+    private fun pointPage(path: String, token: String, received: (Long) -> Unit): JSONArray =
+        download(path, token) { reader -> reader.readText().also { received(it.length.toLong()) } }.let(::JSONArray)
+
+    /** All tracks in one answer, one line each: a first sync no longer needs a request per track. */
+    private fun everyTrack(token: String, take: (JSONObject, Long) -> Unit) =
+        download("sync/tracks/00000000-0000-0000-0000-000000000000/points", token) { reader ->
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isNotBlank()) take(try { JSONObject(line) } catch (e: JSONException) { throw IOException(e) }, line.length.toLong())
+            }
+        }
 
     fun fetchTrackPoints(trackId: String): List<Fix> {
         val id = UUID.fromString(trackId).toString()
         val owner = workspace()
         check(linked())
-        return Mirror(appContext, owner).use { mirror ->
+        return Mirror.get(appContext, owner).let { mirror ->
             check(mirror.updated() > 0) { "Bitte zuerst das Webkonto abgleichen." }
             mirror.read(id).also { check(workspace() == owner && linked()) }
         }
     }
 
-    companion object { private val syncLock = Any() }
+    companion object {
+        private val syncLock = Any()
+        @Volatile private var cached: SharedPreferences? = null
+
+        private fun plain(context: Context) = context.getSharedPreferences("workspace", Context.MODE_PRIVATE)
+
+        /** Where recordings are stored. Must work even when the protected storage does not. */
+        fun workspace(context: Context): String {
+            val app = context.applicationContext
+            return runCatching { Web(app).workspace() }
+                .onSuccess { if (plain(app).getString("workspace", null) != it) plain(app).edit().putString("workspace", it).commit() }
+                .getOrElse { plain(app).getString("workspace", null) ?: "initial" }
+        }
+
+        /** For tests only: the protected storage needs hardware keys. */
+        internal fun use(prefs: SharedPreferences?) { cached = prefs }
+
+        @Suppress("DEPRECATION")
+        private fun store(context: Context): SharedPreferences = cached ?: synchronized(this) {
+            cached ?: EncryptedSharedPreferences.create(
+                context,
+                "device",
+                MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            ).also { cached = it }
+        }
+    }
 
 }
 
