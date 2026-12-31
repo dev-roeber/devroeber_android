@@ -140,4 +140,23 @@ class RecordingTest {
         second.destroy()
         assertFalse(Recorder.active.value)
     }
+
+    /** Fourteen minutes without a position, then an automatic recording that arrives. */
+    @Test fun gapIsRecordedAndAutomaticRecordingEndsByItself() {
+        shadowOf(location).setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        val start = Intent(app, Recorder::class.java).setAction("start").putExtra("profile", "NORMAL").putExtra("seconds", 10).putExtra("auto", true)
+        val service = Robolectric.buildService(Recorder::class.java, start).create()
+        service.get().onStartCommand(start, 0, 1)
+        idle()
+        repeat(6) { measure(it) }
+        fun minute() { SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + 60_000); idle() }
+        repeat(14) { minute() }
+        assertNotNull(Session.load(app))
+        measure(90)
+        assertEquals(Gap.NO_GPS, tracks.gaps(tracks.infos().single().id).single().cause)
+        repeat(25) { minute() }
+        assertNull(Session.load(app))
+        assertTrue(tracks.infos().single().finished)
+        service.destroy()
+    }
 }

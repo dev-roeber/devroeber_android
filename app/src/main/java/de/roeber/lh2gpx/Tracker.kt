@@ -20,7 +20,9 @@ data class Fix(
     val altitude: Double? = null,
     val segment: Int? = null,
     val sequence: Int? = null,
-    val speed: Float? = null
+    val speed: Float? = null,
+    /** Steps since the point before, null when nothing counted them. */
+    val steps: Int? = null
 ) {
     val valid: Boolean
         get() = lat in -90.0..90.0 && lon in -180.0..180.0 && accuracy in 0f..100f
@@ -45,11 +47,14 @@ class FixFilter(private val seconds: Int, private val metres: Float, var last: F
 
     private var lastGps = Long.MIN_VALUE / 2
 
+    /** How often GPS is asked at the moment, less often at rest. */
+    var interval = seconds
+
     /** [ageMs] and [nowMs] come from the monotonic clock, so a wrong device clock loses no points. */
     fun take(fix: Fix, ageMs: Long, nowMs: Long, gps: Boolean = true): Boolean {
         if (!fix.valid || ageMs > MAX_AGE_MS) return false
         if (gps) lastGps = nowMs
-        else if (fix.accuracy > FALLBACK_ACCURACY || nowMs - lastGps < maxOf(30_000L, seconds * 3000L)) return false
+        else if (fix.accuracy > FALLBACK_ACCURACY || nowMs - lastGps < maxOf(30_000L, interval * 3000L)) return false
         val previous = last
         if (previous != null) {
             val waited = fix.time - previous.time

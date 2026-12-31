@@ -11,7 +11,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 0) + 100
-        versionName = "1.1.0"
+        versionName = "1.2.0"
     }
     buildFeatures { compose = true; buildConfig = true }
     // Without a fixed key every build is signed differently and Android refuses the update.
@@ -37,6 +37,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.work:work-runtime:2.10.5")
+    implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("androidx.core:core-location-altitude:1.0.1")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
     implementation("androidx.security:security-crypto:1.1.0")
