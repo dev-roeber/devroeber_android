@@ -50,6 +50,25 @@ object Background {
         }
     }
 
+    private const val NOTICES = "notices"
+
+    /** What was read or dismissed here reaches the other devices, and the other way round. */
+    fun noticesSoon(context: Context) = safely(context) {
+        enqueueUniqueWork("$NOTICES-soon", ExistingWorkPolicy.APPEND_OR_REPLACE, OneTimeWorkRequestBuilder<NoticeWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build())
+    }
+
+    fun noticesRegular(context: Context) = safely(context) {
+        enqueueUniquePeriodicWork(NOTICES, ExistingPeriodicWorkPolicy.KEEP, PeriodicWorkRequestBuilder<NoticeWorker>(1, TimeUnit.HOURS).addTag("due").build())
+    }
+
+    /** At nine in the morning also without a connection. */
+    fun noticeDue(context: Context, inMs: Long) = safely(context) {
+        enqueueUniqueWork("$NOTICES-due", ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<NoticeWorker>()
+            .addTag("due").setInitialDelay(inMs + 1000, TimeUnit.MILLISECONDS).build())
+    }
+
     private fun safely(context: Context, block: WorkManager.() -> Unit) {
         runCatching { WorkManager.getInstance(context).block() }
     }
@@ -89,6 +108,7 @@ class ResumeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             Recorder.resume(context, visible = false)
+            AutoStart.apply(context)
         }
     }
 }

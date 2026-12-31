@@ -33,6 +33,7 @@ class ScreensTest {
             Tracks.get(app, "initial").import("Runde ums Meer", (0 until 400).map {
                 Fix(hour + it * 10_000L, 53.19 + sin(it / 60.0) * 0.02, 8.0 + it * 0.0001, 5f, 12 + sin(it / 30.0) * 9, speed = 4f)
             })
+            Notices.add(app, Notice("memory:2026-12-31", "Heute vor einem Jahr", "Mi, 31.12.2025: 12,3 km unterwegs.", "day=2025-12-31", System.currentTimeMillis() - 1000))
             val id = "11111111-2222-3333-4444-555555555555"
             Mirror.get(app, "initial").run {
                 refresh(false, { JSONObject().put("cursor", "1.track.$id").put("more", false).put("changes", JSONArray().put(
@@ -70,6 +71,7 @@ class ScreensTest {
 
     @Test fun everyTabShowsTheData() {
         waitFor("Aufnahmen automatisch sichern?")
+        waitFor("Heute vor einem Jahr")
         picture("aufnahme")
         tab("Karte")
         waitFor("Höhenprofil".let { "Tiefster Punkt" })
@@ -81,12 +83,16 @@ class ScreensTest {
         waitFor("3 Punkte")
         tab("Statistik")
         waitFor("Höchsttempo")
+        waitFor("Aufnahme-Protokoll")
+        waitFor("Ohne Lücken")
+        picture("protokoll")
         rule.onNode(hasText("Webkonto") and isSelectable()).performClick()
         waitFor("Jahresvergleich")
         waitFor("Rastede")
         picture("statistik")
         tab("Konto")
         waitFor("Takeout importieren")
+        waitFor("Akku-Automatik")
         picture("konto")
     }
 }

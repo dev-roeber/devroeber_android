@@ -2,7 +2,7 @@
 
 Native App zum [LH2GPX-Webkonto](https://lh2gpx.devroeber.de/), mit dem Ziel desselben Funktionsumfangs wie die iOS-App.
 
-## Aktueller Stand 31.12.2026 (Version 1.1.0)
+## Aktueller Stand 31.12.2026 (Version 1.2.0)
 
 - **Aufnahme:** sieben Profile (1 bis 300 s), Vordergrunddienst. Beendet Android den Prozess, setzt die App dieselbe Strecke fort, auch nach Neustart oder Update (bis 12 Stunden Lücke). Ohne „Immer zulassen“ oder nach einem Startverbot kommt eine Mitteilung.
 - **Daten:** Höhe über dem Meer, Tempo, Genauigkeit. Bei Stillstand mindestens ein Punkt alle zwei Minuten. Vor 1.1.0 gespeicherte Höhen sind Ellipsoidhöhen (in Deutschland etwa 45 m zu hoch).
@@ -11,6 +11,11 @@ Native App zum [LH2GPX-Webkonto](https://lh2gpx.devroeber.de/), mit dem Ziel des
 - **Karte:** Aufnahmen, einzelne Webstrecken und alle Wege eines Jahres, Stile Straßen und Gelände, Höhenprofil, Fotos.
 - **Statistik:** je Aufnahme und aus dem Webkonto (Jahre, Monate, Wochentage, Rekorde, Fortbewegung, Orte, Quellen), auch offline aus dem letzten Stand.
 - **Dateien:** Import von GPX, GeoJSON, KML mit Zeitangaben (`gx:Track`) und Google Takeout. Export als GPX, GeoJSON, KML und CSV ohne Punkte in Privatzonen.
+- **Akku-Automatik** (an): nach 3 Minuten an einem Ort misst GPS nur noch jede Minute, der Bewegungssensor weckt den vollen Takt. Nicht im Profil Präzision.
+- **Aufnahme-Protokoll:** Lücken ab 5 Minuten mit Ursache (kein GPS, Standort aus, Freigabe, Energiesparmodus, vom System beendet, Neustart) und Anteil der erfassten Zeit.
+- **Verkehrsmittel** (an): Gehen, Laufen, Rad, Auto oder Bahn, Flugzeug aus Tempo und Schrittzähler, nur auf dem Gerät.
+- **Automatischer Start** (aus): nachfragen oder starten über die Bewegungserkennung der Google-Play-Dienste. Endet nach 20 Minuten an einem Ort, sendet nichts live, verwirft Wege unter 300 m.
+- **Mitteilungen:** dieselbe Liste wie Website und iOS-App ([Vertrag](https://github.com/dev-roeber/lh2gpx_webseite/blob/main/docs/SYNC-API.md)), stündlicher Abgleich. „Heute vor einem Jahr“ und Monatsbericht um 9 Uhr, ohne Webkonto aus den Aufnahmen des Geräts.
 - **Schnellstart:** Kachel in den Schnelleinstellungen.
 
 Offen: Abnahme auf echten Geräten (gesperrter Bildschirm über Stunden, Herstellermodi), Play-Veröffentlichung. Geschichte und Planung in der [Roadmap](ROADMAP.md).
@@ -25,6 +30,8 @@ JDK 17, Android SDK 35, Android 8.0 oder neuer. `./gradlew testDebugUnitTest ass
 | `Tracks.kt` | lokale Originale und Live-Warteschlange |
 | `Background.kt` | Wächter, Hintergrundabgleich, Neustart |
 | `Mirror.kt`, `Web.kt` | Serverkopie und Schnittstelle |
+| `Motion.kt`, `AutoStart.kt` | Ruhe, Schritte, Verkehrsmittel, Lücken, automatischer Start |
+| `Notices.kt`, `Cards.kt` | Mitteilungen, Schalter und Protokoll |
 | `TrackIO.kt` | Import und Export |
 
 ## Installieren und aktualisieren

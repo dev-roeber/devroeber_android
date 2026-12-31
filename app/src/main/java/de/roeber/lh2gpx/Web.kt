@@ -69,6 +69,7 @@ open class Web(context: Context) {
         val oldOwner = workspace()
         val fresh = UUID.randomUUID().toString()
         Mirror.forget(oldOwner)
+        Notices.forget(appContext, oldOwner)
         check(
             store.edit()
                 .remove("key")
@@ -276,6 +277,15 @@ open class Web(context: Context) {
     fun setMiles(miles: Boolean) {
         request("PUT", "sync/settings", JSONObject().put("units", if (miles) "mi" else "km"))
     }
+
+    /** Account switches for the look back and the monthly report. A missing entry means on. */
+    fun noticeSwitch(name: String): Boolean = Mirror.get(appContext, workspace()).items("settings").firstOrNull()
+        ?.optJSONObject("data")?.optBoolean(name, true) ?: true
+    fun setNoticeSwitch(name: String, on: Boolean) { request("PUT", "sync/settings", JSONObject().put(name, on)) }
+
+    /** Notices made or done here go in, the list of the account comes back. */
+    open fun exchangeNotices(waiting: JSONArray): JSONArray = request("POST",
+        "sync/changes?tz=" + URLEncoder.encode(TimeZone.getDefault().id, "UTF-8"), JSONObject().put("notices", waiting)).getJSONArray("notices")
 
     /** All tracks of a period for the overview map, thinned for drawing. */
     fun overview(from: Long, until: Long): List<List<Fix>> =

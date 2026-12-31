@@ -27,7 +27,7 @@ data class TrackInfo(
  * user interface used to answer "database is locked", which ended the recording.
  */
 class Tracks private constructor(context: Context, val owner: String) :
-    SQLiteOpenHelper(context, databaseName(owner), null, 3) {
+    SQLiteOpenHelper(context, databaseName(owner), null, 4) {
 
     companion object {
         private val open = HashMap<String, Tracks>()
@@ -35,15 +35,19 @@ class Tracks private constructor(context: Context, val owner: String) :
             open.getOrPut(owner) { Tracks(context.applicationContext, owner) }
         }
         internal fun reset() = synchronized(open) { open.values.forEach { it.close() }; open.clear() }
-        private const val FIX_COLUMNS = "time,lat,lon,accuracy,altitude,speed"
+        private const val FIX_COLUMNS = "time,lat,lon,accuracy,altitude,speed,steps"
     }
 
     init { setWriteAheadLoggingEnabled(true) }
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE fixes (track TEXT, time INTEGER, lat REAL, lon REAL, accuracy REAL, altitude REAL, speed REAL, PRIMARY KEY(track,time))")
+        db.execSQL("CREATE TABLE fixes (track TEXT, time INTEGER, lat REAL, lon REAL, accuracy REAL, altitude REAL, speed REAL, steps INTEGER, PRIMARY KEY(track,time))")
         createTracks(db)
+        createGaps(db)
     }
+
+    private fun createGaps(db: SQLiteDatabase) =
+        db.execSQL("CREATE TABLE gaps (track TEXT, start INTEGER, until INTEGER, cause TEXT NOT NULL, PRIMARY KEY(track,start))")
 
     private fun createTracks(db: SQLiteDatabase) = db.execSQL(
         "CREATE TABLE tracks (id TEXT PRIMARY KEY, name TEXT, started INTEGER NOT NULL, last INTEGER NOT NULL, " +
@@ -53,8 +57,12 @@ class Tracks private constructor(context: Context, val owner: String) :
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE fixes ADD COLUMN altitude REAL")
+        if (oldVersion < 3) db.execSQL("ALTER TABLE fixes ADD COLUMN speed REAL")
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE fixes ADD COLUMN steps INTEGER")
+            createGaps(db)
+        }
         if (oldVersion < 3) {
-            db.execSQL("ALTER TABLE fixes ADD COLUMN speed REAL")
             createTracks(db)
             val ids = db.rawQuery("SELECT DISTINCT track FROM fixes", null).use { rows ->
                 buildList { while (rows.moveToNext()) add(rows.getString(0)) }
@@ -81,8 +89,8 @@ class Tracks private constructor(context: Context, val owner: String) :
     }
 
     private fun insert(db: SQLiteDatabase, id: String, fix: Fix) = db.execSQL(
-        "INSERT OR IGNORE INTO fixes(track,$FIX_COLUMNS) VALUES(?,?,?,?,?,?,?)",
-        arrayOf<Any?>(id, fix.time, fix.lat, fix.lon, fix.accuracy, fix.altitude, fix.speed)
+        "INSERT OR IGNORE INTO fixes(track,$FIX_COLUMNS) VALUES(?,?,?,?,?,?,?,?)",
+        arrayOf<Any?>(id, fix.time, fix.lat, fix.lon, fix.accuracy, fix.altitude, fix.speed, fix.steps)
     )
 
     /** Stores one measurement. [live]: send later points of a new track to the web account. */
@@ -121,11 +129,19 @@ class Tracks private constructor(context: Context, val owner: String) :
 
     fun delete(id: String) = writableDatabase.transact {
         delete("fixes", "track=?", arrayOf(id))
+        delete("gaps", "track=?", arrayOf(id))
         delete("tracks", "id=?", arrayOf(id))
     }
 
     fun uploaded(id: String, points: Int) =
         writableDatabase.execSQL("UPDATE tracks SET uploaded=? WHERE id=?", arrayOf<Any>(points, id))
+
+    fun gap(id: String, gap: Gap) = writableDatabase.execSQL(
+        "INSERT OR REPLACE INTO gaps(track,start,until,cause) VALUES(?,?,?,?)", arrayOf<Any>(id, gap.start, gap.end, gap.cause))
+
+    fun gaps(id: String): List<Gap> = readableDatabase.rawQuery(
+        "SELECT start,until,cause FROM gaps WHERE track=? ORDER BY start", arrayOf(id)
+    ).use { rows -> buildList { while (rows.moveToNext()) add(Gap(rows.getLong(0), rows.getLong(1), rows.getString(2))) } }
 
     fun infos(): List<TrackInfo> = readableDatabase.rawQuery(
         "SELECT id,name,started,last,points,metres,climb,finished,uploaded FROM tracks ORDER BY last DESC", null
@@ -157,7 +173,8 @@ class Tracks private constructor(context: Context, val owner: String) :
     private fun fix(rows: Cursor) = Fix(
         rows.getLong(0), rows.getDouble(1), rows.getDouble(2), rows.getFloat(3),
         if (rows.isNull(4)) null else rows.getDouble(4),
-        speed = if (rows.isNull(5)) null else rows.getFloat(5)
+        speed = if (rows.isNull(5)) null else rows.getFloat(5),
+        steps = if (rows.isNull(6)) null else rows.getInt(6)
     )
 
     // The live queue is a position per track inside the originals: nothing waiting

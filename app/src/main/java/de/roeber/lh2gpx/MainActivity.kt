@@ -156,6 +156,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val openNotice = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     private val startNow = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     override fun onNewIntent(intent: Intent) {
@@ -169,13 +170,14 @@ class MainActivity : ComponentActivity() {
             intent.component = null
             startNow.value = true
         }
+        intent?.getStringExtra("notice")?.let { intent.removeExtra("notice"); openNotice.value = it }
     }
 
     override fun onStart() {
         super.onStart()
         // The app is visible: Android allows a recording it interrupted to go on.
         Recorder.resume(this, visible = true)
-        kotlin.concurrent.thread { Background.schedule(applicationContext) }
+        kotlin.concurrent.thread { Background.schedule(applicationContext); Background.noticesRegular(applicationContext); Background.noticesSoon(applicationContext); AutoStart.apply(applicationContext) }
     }
 
     private fun openExternalUrl(url: String) {
@@ -329,6 +331,31 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        var notices by remember { mutableStateOf(emptyList<Notice>()) }
+        LaunchedEffect(accountRevision) {
+            Notices.version.collect { notices = withContext(Dispatchers.IO) { runCatching { Notices.shown(applicationContext) }.getOrDefault(emptyList()) } }
+        }
+        fun open(notice: Notice) {
+            scope.launch(Dispatchers.IO) { Notices.mark(applicationContext, listOf(notice.key)) }
+            val target = notice.link.orEmpty().substringAfter('=')
+            when (notice.link.orEmpty().substringBefore('=')) {
+                "day" -> {
+                    fun Long.day() = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+                    val here = list.firstOrNull { it.started.day() == target }
+                    val there = webTracks.filter { it.first.day() == target }.maxByOrNull { it.points }
+                    if (here != null) { selectedWebTrack = null; selection = here.id } else if (there != null) loadWebTrack(there.id)
+                    tab = 1
+                }
+                "month" -> tab = 2
+                "track" -> { list.firstOrNull { it.id == target }?.let { selection = it.id }; tab = 2 }
+                else -> tab = 3
+            }
+        }
+        val wanted by openNotice.collectAsState()
+        LaunchedEffect(wanted, notices, list, webTracks) {
+            notices.firstOrNull { it.key == wanted }?.let { open(it); if (list.isNotEmpty() || webTracks.isNotEmpty()) openNotice.value = null }
+        }
+
         LaunchedEffect(tab, linked, statsYear) {
             if (tab == 2 && linked) loadWebStats(statsYear)
         }
@@ -423,6 +450,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val fresh = notices.filter { !it.read }
+                if (tab == 0 && fresh.isNotEmpty()) GelaendeCard(title = if (fresh.size == 1) "Neue Mitteilung" else "${fresh.size} neue Mitteilungen") {
+                    NoticeList(fresh.take(3), ::open) { n -> scope.launch(Dispatchers.IO) { Notices.mark(applicationContext, listOf(n.key), dismissed = true) } }
+                }
+
                 when (tab) {
                     0 -> RecordingTab(
                         active = active,
@@ -511,7 +543,12 @@ class MainActivity : ComponentActivity() {
                         onRetryWebStats = { loadWebStats(statsYear) }
                     )
 
-                    3 -> AccountTab(
+                    3 -> { if (notices.isNotEmpty()) GelaendeCard(title = "Mitteilungen", subtitle = if (linked) "Gelesen oder entfernt gilt auch auf der Website und deinen anderen Geräten." else null) {
+                        NoticeList(notices, ::open) { n -> scope.launch(Dispatchers.IO) { Notices.mark(applicationContext, listOf(n.key), dismissed = true) } }
+                    }
+                    GelaendeCard(title = "Automatik") { AutomaticSwitches() }
+                    GelaendeCard(title = "Rückblick", subtitle = if (linked) "Gilt für dein ganzes Webkonto." else null) { NoticeSwitches(linked, accountRevision) }
+                    AccountTab(
                         id = current,
                         tracks = list,
                         owner = owner,
@@ -569,7 +606,7 @@ class MainActivity : ComponentActivity() {
                         onThemeChange = onThemeChange,
                         onCleared = { selection = null },
                         onOpenUrl = ::openExternalUrl
-                    )
+                    ) }
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -870,7 +907,7 @@ class MainActivity : ComponentActivity() {
         darkTheme: Boolean
     ) {
         // 0 recordings of this phone, 1 one track of the account, 2 all tracks of the account
-        var source by rememberSaveable { mutableIntStateOf(0) }
+        var source by rememberSaveable { mutableIntStateOf(if (selectedWebTrack != null) 1 else 0) }
         var centerTrigger by remember { mutableIntStateOf(0) }
         var style by rememberSaveable { mutableStateOf(MapStyle.STREETS) }
         var showPhotos by rememberSaveable { mutableStateOf(true) }
@@ -1161,6 +1198,14 @@ class MainActivity : ComponentActivity() {
             DetailRow("GPS-Punkte", fixes.size.toString())
             DetailRow("Webkonto", if (info?.pendingUpload == false && info.finished) "Gesichert" else "Noch nicht hochgeladen")
         }
+        val split = remember(fixes) { if (Options(this).transport) transport(fixes) else emptyList() }
+        if (split.isNotEmpty()) GelaendeCard(title = "Verkehrsmittel", subtitle = "Erkannt aus Tempo und Schritten, ohne Pausen") {
+            split.forEach { DetailRow(it.mode.title, "${formatDistance(it.metres)} · ${formatDuration(it.seconds)} · Ø ${formatSpeed(it.metres / it.seconds.coerceAtLeast(1))}") }
+        }
+        val gaps by androidx.compose.runtime.produceState(emptyList<Gap>(), current, fixes) {
+            value = withContext(Dispatchers.IO) { runCatching { gapsOf(fixes, Tracks.get(applicationContext, Web.workspace(applicationContext)).gaps(current!!)) }.getOrDefault(emptyList()) }
+        }
+        GelaendeCard(title = "Aufnahme-Protokoll") { GapList(gaps, fixes) }
         GelaendeCard(title = "Höhenprofil") { HeightProfile(fixes) }
     }
 
