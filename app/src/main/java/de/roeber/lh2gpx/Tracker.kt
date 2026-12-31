@@ -116,16 +116,16 @@ fun splitFixes(fixes: List<Fix>): List<List<Fix>> {
  * Fewer points for drawing (Douglas-Peucker). Tolerance in metres; the stored
  * recording and all figures keep every point.
  */
-fun simplify(points: List<Fix>, tolerance: Double = 3.0): List<Fix> {
-    if (points.size < 500) return points
+fun simplify(points: List<Fix>, tolerance: Double = 3.0, from: Int = 500): List<Fix> {
+    if (points.size < from) return points
     val keep = BooleanArray(points.size)
     keep[0] = true
     keep[points.lastIndex] = true
     val open = ArrayDeque<Pair<Int, Int>>().apply { add(0 to points.lastIndex) }
     while (open.isNotEmpty()) {
-        val (from, to) = open.removeLast()
-        if (to - from < 2) continue
-        val a = points[from]
+        val (first, to) = open.removeLast()
+        if (to - first < 2) continue
+        val a = points[first]
         val scale = 111_195.0
         val east = scale * cos(Math.toRadians(a.lat))
         val bx = (points[to].lon - a.lon) * east
@@ -133,14 +133,14 @@ fun simplify(points: List<Fix>, tolerance: Double = 3.0): List<Fix> {
         val length = bx * bx + by * by
         var far = tolerance
         var index = -1
-        for (i in from + 1 until to) {
+        for (i in first + 1 until to) {
             val x = (points[i].lon - a.lon) * east
             val y = (points[i].lat - a.lat) * scale
             val t = if (length == 0.0) 0.0 else ((x * bx + y * by) / length).coerceIn(0.0, 1.0)
             val d = hypot(x - t * bx, y - t * by)
             if (d > far) { far = d; index = i }
         }
-        if (index > 0) { keep[index] = true; open.add(from to index); open.add(index to to) }
+        if (index > 0) { keep[index] = true; open.add(first to index); open.add(index to to) }
     }
     return points.filterIndexed { i, _ -> keep[i] }
 }
@@ -167,23 +167,11 @@ data class WebPhoto(
 data class SyncSnapshot(
     val zones: List<PrivacyZone>,
     val photos: List<WebPhoto>,
+    val miles: Boolean,
     val webTracks: List<WebTrack>
 )
 
 data class WebTrack(val id: String, val first: Long, val last: Long, val points: Int)
-
-data class WebStatsSummary(
-    val year: Int,
-    val metres: Long,
-    val seconds: Long,
-    val climb: Long,
-    val points: Long,
-    val tracks: Int,
-    val activeDays: Int,
-    val photos: Int,
-    val streak: Int,
-    val years: List<Int>
-)
 
 const val ORIGIN = "https://lh2gpx.devroeber.de"
 fun pairingCode(raw: String): String? {
@@ -197,10 +185,32 @@ fun databaseName(owner: String): String {
     return "tracks-${java.util.UUID.fromString(owner)}.db"
 }
 
-fun formatDistance(metres: Double): String {
-    if (metres < 1000.0) return "${metres.roundToInt()} m"
-    return String.format(java.util.Locale.GERMANY, "%.2f km", metres / 1000.0)
+/** Unit of all displayed distances. Observed by the user interface. */
+object Units { val miles = androidx.compose.runtime.mutableStateOf(false) }
+
+fun formatDistance(metres: Double, miles: Boolean = Units.miles.value): String {
+    val german = java.util.Locale.GERMANY
+    val unit = if (miles) "mi" else "km"
+    val large = metres / if (miles) 1609.344 else 1000.0
+    return when {
+        miles && large < 0.1 -> "${(metres / 0.3048).roundToInt()} ft"
+        !miles && metres < 1000.0 -> "${metres.roundToInt()} m"
+        large < 100 -> String.format(german, "%.2f %s", large, unit)
+        else -> String.format(german, "%,.0f %s", large, unit)
+    }
 }
+
+fun formatHeight(metres: Double, miles: Boolean = Units.miles.value): String =
+    if (miles) String.format(java.util.Locale.GERMANY, "%,.0f ft", metres / 0.3048)
+    else String.format(java.util.Locale.GERMANY, "%,.0f m", metres)
+
+fun formatSpeed(metresPerSecond: Double, miles: Boolean = Units.miles.value): String =
+    if (miles) String.format(java.util.Locale.GERMANY, "%.1f mph", metresPerSecond * 2.236936)
+    else String.format(java.util.Locale.GERMANY, "%.1f km/h", metresPerSecond * 3.6)
+
+fun formatDate(ms: Long): String =
+    java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy", java.util.Locale.GERMANY)
+        .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(ms))
 
 fun formatDuration(seconds: Long): String {
     val s = seconds.coerceAtLeast(0L)
@@ -210,7 +220,7 @@ fun formatDuration(seconds: Long): String {
     if (mins < 60L) return if (remSec > 0L) "$mins Min. $remSec s" else "$mins Min."
     val hrs = mins / 60L
     val remMin = mins % 60L
-    return if (remMin > 0L) "$hrs Std. $remMin Min." else "$hrs Std."
+    return if (remMin > 0L && hrs < 100) "$hrs Std. $remMin Min." else "$hrs Std."
 }
 
 fun formatClock(ms: Long): String =
@@ -227,3 +237,9 @@ fun formatApiError(status: Int): String = when (status) {
     503 -> "Server kurzzeitig nicht erreichbar (503)."
     else -> "Serverfehler (HTTP $status)."
 }
+
+/** Time in motion: legs faster than 0.5 m/s, gaps left out. */
+fun movingSeconds(fixes: List<Fix>): Long = fixes.zipWithNext { a, b ->
+    val ms = b.time - a.time
+    if (ms > 0 && a.distance(b) / (ms / 1000.0) >= 0.5) ms else 0L
+}.sum() / 1000

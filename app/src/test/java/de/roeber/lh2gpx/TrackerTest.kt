@@ -88,6 +88,8 @@ class TrackerTest {
     @Test fun formatsDistancesAndDurationsInGerman() {
         assertEquals("450 m", formatDistance(450.0))
         assertEquals("1,25 km", formatDistance(1250.0))
+        assertEquals("1,00 mi", formatDistance(1609.344, miles = true))
+        assertEquals("1.234 km", formatDistance(1_234_000.0))
         assertEquals("45 s", formatDuration(45))
         assertEquals("5 Min.", formatDuration(300))
         assertEquals("1 Std. 15 Min.", formatDuration(4500))
@@ -100,11 +102,11 @@ class TrackerTest {
             Fix(1_766_000_010_000L, 53.1401, 8.2101, 8f, 14.0), // inside zone
             Fix(1_766_000_020_000L, 53.1500, 8.2100, 8f, 16.5)  // outside
         )
-        val segs = GpxExport.filterPrivacyZones(fixes, listOf(zone))
+        val segs = TrackExport.sections(fixes, listOf(zone))
         assertEquals(2, segs.size)
         assertEquals(1, segs[0].size)
         assertEquals(1, segs[1].size)
-        val gpx = GpxExport.buildGpx("Test & Tour", fixes, listOf(zone))
+        val gpx = java.io.StringWriter().also { TrackExport.write(it, listOf(ExportTrack("x", "Test & Tour", fixes)), listOf(zone), ExportFormat.GPX) }.toString()
         assertTrue(gpx.contains("<name>Test &amp; Tour</name>"))
         assertTrue(gpx.contains("<ele>12.0</ele>"))
         assertTrue(gpx.contains("<ele>16.5</ele>"))

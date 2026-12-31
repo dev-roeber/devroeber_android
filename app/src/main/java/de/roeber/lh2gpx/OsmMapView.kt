@@ -146,9 +146,16 @@ private fun draw(map: MapView, fixes: List<Fix>, zones: List<PrivacyZone>, photo
         setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
         map.overlays.add(this)
     }
+    fun dot(fill: Int) = android.graphics.drawable.GradientDrawable().apply {
+        shape = android.graphics.drawable.GradientDrawable.OVAL
+        setColor(fill)
+        setStroke((2.5f * density).toInt(), AndroidColor.WHITE)
+        setSize((16 * density).toInt(), (16 * density).toInt())
+    }
+    fun Marker.asDot(fill: Int) { icon = dot(fill); setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER) }
     if (fixes.isNotEmpty()) {
-        pin(GeoPoint(fixes.first().lat, fixes.first().lon), "Start · ${formatClock(fixes.first().time)}")
-        if (fixes.size > 1) pin(GeoPoint(fixes.last().lat, fixes.last().lon), "Ende · ${formatClock(fixes.last().time)}")
+        pin(GeoPoint(fixes.first().lat, fixes.first().lon), "Start · ${formatClock(fixes.first().time)}").asDot(main)
+        if (fixes.size > 1) pin(GeoPoint(fixes.last().lat, fixes.last().lon), "Ende · ${formatClock(fixes.last().time)}").asDot(AndroidColor.rgb(217, 119, 6))
     }
     for (photo in photos) if (photo.lat != null && photo.lon != null) {
         pin(GeoPoint(photo.lat, photo.lon), photo.name.ifBlank { "Foto" }).apply {

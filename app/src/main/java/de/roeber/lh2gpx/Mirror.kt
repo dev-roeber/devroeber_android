@@ -183,6 +183,30 @@ class Mirror(context: Context, owner: String) :
         "SELECT s.track FROM samples s JOIN items i ON i.kind='track' AND i.id=s.track AND i.dirty=0 JOIN state ON ready=1 GROUP BY s.track ORDER BY MAX(s.time) DESC", null
     ).use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
 
+    fun overview(from: Long, until: Long): List<List<Fix>> {
+        val out = ArrayList<List<Fix>>()
+        var part = ArrayList<Fix>()
+        var track: String? = null
+        fun close() {
+            if (part.size > 1) out.add(simplify(part, 12.0, 20))
+            part = ArrayList()
+        }
+        readableDatabase.rawQuery(
+            "SELECT s.track,time,lat,lon,seg,seq FROM samples s JOIN items i ON i.kind='track' AND i.id=s.track AND i.dirty=0 " +
+                "JOIN state ON ready=1 WHERE time>=? AND time<? ORDER BY s.track,seg,seq", arrayOf(from.toString(), until.toString())
+        ).use { rows ->
+            while (rows.moveToNext()) {
+                val fix = Fix(rows.getLong(1), rows.getDouble(2), rows.getDouble(3), Float.NaN, null, rows.getInt(4), rows.getInt(5))
+                val id = rows.getString(0)
+                if (id != track || part.lastOrNull()?.connectedTo(fix) == false) close()
+                track = id
+                part.add(fix)
+            }
+        }
+        close()
+        return out
+    }
+
     fun read(id: String): List<Fix> = readableDatabase.rawQuery(
         "SELECT time,lat,lon,seg,seq,alt FROM samples,state WHERE ready=1 AND track=? AND EXISTS(SELECT 1 FROM items WHERE kind='track' AND id=track AND dirty=0) ORDER BY seg,seq LIMIT 200001",
         arrayOf(id.removePrefix("web:"))

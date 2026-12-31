@@ -1,3 +1,8 @@
+# Umsetzung 31.12.2026 (Version 1.1.0)
+
+Erledigt: Wiederaufnahme nach Prozessende und Neustart, dauerhafte Live-Warteschlange, automatischer Upload und Hintergrundabgleich (O03/O04), Statistik mit Diagrammen und Offline-Stand (O10), Übersicht aller Wege und Höhenprofil (O06), Import und Export in allen Formaten der iOS-App (O02/O14), Fotozeit und -ort aus den Metadaten und Galerie (O13).
+Offen: Geräteabnahme, adaptive Profile, Startbildschirm-Widget, 3D-Ansicht und Heatmap in der App.
+
 # Abgleich mit iOS am 20.12.2026
 
 ## Statusabgleich 21.12.2026

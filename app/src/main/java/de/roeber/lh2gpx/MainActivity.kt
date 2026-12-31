@@ -29,6 +29,7 @@ import android.os.BatteryManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -124,6 +125,7 @@ private class LocalState(val owner: String, val tracks: List<TrackInfo>, val id:
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) readStart(intent)
         val prefs = getSharedPreferences("ui_prefs", MODE_PRIVATE)
         val initialMode = ThemeMode.fromKey(prefs.getString("theme", ThemeMode.SYSTEM.key))
         setContent {
@@ -151,6 +153,21 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    private val startNow = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        readStart(intent)
+    }
+
+    /** Only the tile of the app can reach this name, see the manifest. */
+    private fun readStart(intent: Intent?) {
+        if (intent?.component?.className == "$packageName.StartNow") {
+            intent.component = null
+            startNow.value = true
         }
     }
 
@@ -183,6 +200,15 @@ class MainActivity : ComponentActivity() {
             Recorder.start(this@MainActivity, profile, if (profile == Profile.INDIVIDUAL) ownSeconds else profile.seconds)
         }
 
+        fun begin() = permissions.launch(buildList {
+            add(ACCESS_COARSE_LOCATION)
+            add(ACCESS_FINE_LOCATION)
+            if (Build.VERSION.SDK_INT >= 33) add(POST_NOTIFICATIONS)
+        }.toTypedArray())
+        LaunchedEffect(Unit) {
+            startNow.collect { if (it) { startNow.value = false; tab = 0; selection = null; if (!Recorder.active.value) begin() } }
+        }
+
         var list by remember { mutableStateOf(emptyList<TrackInfo>()) }
         var fixes by remember { mutableStateOf(emptyList<Fix>()) }
         var current by remember { mutableStateOf<String?>(null) }
@@ -200,7 +226,8 @@ class MainActivity : ComponentActivity() {
         var wlanOnly by remember { mutableStateOf(false) }
         var liveSend by remember { mutableStateOf(false) }
         var statsYear by rememberSaveable { mutableIntStateOf(0) }
-        var webStats by remember { mutableStateOf<WebStatsSummary?>(null) }
+        var webStats by remember { mutableStateOf<YearStats?>(null) }
+        var statYears by remember { mutableStateOf(emptyList<Int>()) }
         var webStatsLoading by remember { mutableStateOf(false) }
         var webStatsError by remember { mutableStateOf<String?>(null) }
         var singleSendStatus by remember { mutableStateOf("") }
@@ -229,19 +256,26 @@ class MainActivity : ComponentActivity() {
             webStatsLoading = true
             webStatsError = null
             scope.launch {
+                val web = Web(applicationContext)
+                val saved = withContext(Dispatchers.IO) { runCatching { web.savedStats(year) to web.savedStats(0) }.getOrNull() }
+                if (statsYear != year) return@launch
+                webStats = saved?.first
+                saved?.second?.let { all -> statYears = all.years.mapNotNull { it.first.toIntOrNull() }.reversed() }
                 try {
                     val data = withContext(Dispatchers.IO) {
-                        val w = Web(applicationContext)
-                        if (w.wlanOnly() && !w.isWifiConnected()) throw IllegalStateException("Nur im WLAN aktiviert.")
-                        w.fetchStats(year)
+                        check(!web.wlanOnly() || web.isWifiConnected()) { "Nur im WLAN aktiviert." }
+                        web.fetchStats(year)
                     }
-                    webStats = data
+                    if (statsYear == year) webStats = data
+                    if (year == 0) statYears = data.years.mapNotNull { it.first.toIntOrNull() }.reversed()
                 } catch (e: WebError) {
-                    webStatsError = formatApiError(e.status)
-                } catch (e: Exception) {
-                    webStatsError = e.message ?: "Webkonto-Statistik konnte nicht geladen werden."
+                    if (statsYear == year) webStatsError = formatApiError(e.status)
+                } catch (e: IllegalStateException) {
+                    if (statsYear == year) webStatsError = e.message
+                } catch (_: Exception) {
+                    if (statsYear == year) webStatsError = "Keine Verbindung zum Webkonto."
                 }
-                webStatsLoading = false
+                if (statsYear == year) webStatsLoading = false
             }
         }
 
@@ -258,6 +292,7 @@ class MainActivity : ComponentActivity() {
             linked = state.linked
             zones = state.snapshot.zones
             photos = state.snapshot.photos
+            Units.miles.value = state.snapshot.miles
             webTracks = state.snapshot.webTracks
             wlanOnly = state.wlanOnly
             liveSend = state.liveSend
@@ -430,11 +465,7 @@ class MainActivity : ComponentActivity() {
                                 Recorder.stop(this@MainActivity)
                             } else {
                                 selection = null
-                                permissions.launch(buildList {
-                                    add(ACCESS_COARSE_LOCATION)
-                                    add(ACCESS_FINE_LOCATION)
-                                    if (Build.VERSION.SDK_INT >= 33) add(POST_NOTIFICATIONS)
-                                }.toTypedArray())
+                                begin()
                             }
                         }
                     )
@@ -443,9 +474,9 @@ class MainActivity : ComponentActivity() {
                         list = list,
                         current = current,
                         onSelect = { selection = it },
+                        owner = owner,
+                        active = active,
                         fixes = fixes,
-                        distance = distance,
-                        durationSec = durationSec,
                         linked = linked,
                         zones = zones,
                         photos = photos,
@@ -455,6 +486,7 @@ class MainActivity : ComponentActivity() {
                         webTrackLoading = webTrackLoading,
                         webTrackError = webTrackError,
                         onSelectWebTrack = ::loadWebTrack,
+                        onChanged = { selection = null; selectedWebTrack = null; webTrackFixes = emptyList(); accountRevision++ },
                         darkTheme = when (themeMode) {
                             ThemeMode.DARK -> true
                             ThemeMode.LIGHT -> false
@@ -472,6 +504,7 @@ class MainActivity : ComponentActivity() {
                         linked = linked,
                         statsYear = statsYear,
                         onStatsYearChange = { statsYear = it },
+                        statYears = statYears,
                         webStats = webStats,
                         webStatsLoading = webStatsLoading,
                         webStatsError = webStatsError,
@@ -480,6 +513,7 @@ class MainActivity : ComponentActivity() {
 
                     3 -> AccountTab(
                         id = current,
+                        tracks = list,
                         owner = owner,
                         fixes = fixes,
                         active = active,
@@ -707,9 +741,9 @@ class MainActivity : ComponentActivity() {
         }
 
         if (fixes.isNotEmpty()) {
-            val avgAcc = remember(fixes) { fixes.map { it.accuracy }.average() }
+            val avgAcc = remember(fixes) { fixes.filter { it.accuracy >= 0 }.map { it.accuracy }.average().takeIf { it.isFinite() } ?: 0.0 }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                KpiTile(Modifier.weight(1f), "Letzter Fix", formatTime(fixes.last().time))
+                KpiTile(Modifier.weight(1f), "Letzter Fix", formatClock(fixes.last().time))
                 KpiTile(Modifier.weight(1f), "Ø Genauigkeit", "±${avgAcc.toInt()} m")
             }
         }
@@ -799,7 +833,7 @@ class MainActivity : ComponentActivity() {
                 FilterChip(
                     selected = info.id == current,
                     onClick = { onSelect(info.id) },
-                    label = { Text((info.name ?: "${formatDate(info.started)}, ${formatTime(info.started)}") + " · " + formatDistance(info.metres)) },
+                    label = { Text((info.name ?: "${formatDate(info.started)}, ${formatClock(info.started)}") + " · " + formatDistance(info.metres)) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -810,13 +844,19 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun Chips(content: @Composable () -> Unit) = Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) { content() }
+
+    @Composable
     private fun MapTab(
         list: List<TrackInfo>,
         current: String?,
+        owner: String,
+        active: Boolean,
         onSelect: (String) -> Unit,
         fixes: List<Fix>,
-        distance: Double,
-        durationSec: Long,
         linked: Boolean,
         zones: List<PrivacyZone>,
         photos: List<WebPhoto>,
@@ -826,114 +866,205 @@ class MainActivity : ComponentActivity() {
         webTrackLoading: Boolean,
         webTrackError: String?,
         onSelectWebTrack: (String) -> Unit,
+        onChanged: () -> Unit,
         darkTheme: Boolean
     ) {
-        var showWebTracks by rememberSaveable { mutableStateOf(false) }
+        // 0 recordings of this phone, 1 one track of the account, 2 all tracks of the account
+        var source by rememberSaveable { mutableIntStateOf(0) }
         var centerTrigger by remember { mutableIntStateOf(0) }
+        var style by rememberSaveable { mutableStateOf(MapStyle.STREETS) }
+        var showPhotos by rememberSaveable { mutableStateOf(true) }
+        var showZones by rememberSaveable { mutableStateOf(true) }
+        var openPhoto by remember { mutableStateOf<WebPhoto?>(null) }
+        var status by remember { mutableStateOf("") }
+        var renaming by remember { mutableStateOf<String?>(null) }
+        var deleting by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        val years = remember(webTracks) { webTracks.map { Instant.ofEpochMilli(it.first).atZone(ZoneId.systemDefault()).year }.distinct() }
+        var year by rememberSaveable { mutableIntStateOf(0) }
+        var overview by remember { mutableStateOf(emptyList<List<Fix>>()) }
+        var overviewLoading by remember { mutableStateOf(false) }
+        val place = if (linked) source else 0
 
-        if (linked && webTracks.isNotEmpty()) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    modifier = Modifier.weight(1f),
-                    selected = !showWebTracks,
-                    onClick = { showWebTracks = false },
-                    label = { Text("Lokal (${list.size})") }
-                )
-                FilterChip(
-                    modifier = Modifier.weight(1f),
-                    selected = showWebTracks,
-                    onClick = {
-                        showWebTracks = true
-                        if (selectedWebTrack == null && webTracks.isNotEmpty()) {
-                            onSelectWebTrack(webTracks.first().id)
-                        }
-                    },
-                    label = { Text("Webkonto (${webTracks.size})") }
-                )
-            }
+        if (linked) Chips {
+            FilterChip(selected = place == 0, onClick = { source = 0 }, label = { Text("Aufnahmen (${list.size})") })
+            FilterChip(selected = place == 1, onClick = {
+                source = 1
+                if (selectedWebTrack == null) webTracks.firstOrNull()?.let { onSelectWebTrack(it.id) }
+            }, label = { Text("Webkonto (${webTracks.size})") })
+            FilterChip(selected = place == 2, onClick = { source = 2 }, label = { Text("Alle Wege") })
         }
-
-        if (showWebTracks && linked) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                webTracks.take(200).forEach { track ->
-                    FilterChip(
-                        selected = track.id == selectedWebTrack,
-                        onClick = { onSelectWebTrack(track.id) },
-                        label = { Text("${formatDate(track.first)}, ${formatTime(track.first)} · ${track.points} Punkte") }
-                    )
+        when (place) {
+            0 -> TrackSelectorRow(list, current, onSelect)
+            1 -> {
+                Chips {
+                    webTracks.take(200).forEach { track ->
+                        FilterChip(selected = track.id == selectedWebTrack, onClick = { onSelectWebTrack(track.id) },
+                            label = { Text("${formatDate(track.first)}, ${formatClock(track.first)}") })
+                    }
+                }
+                webTrackError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+            2 -> {
+                val chosen = if (year in years) year else years.firstOrNull() ?: 0
+                Chips { years.forEach { y -> FilterChip(selected = y == chosen, onClick = { year = y }, label = { Text(y.toString()) }) } }
+                LaunchedEffect(chosen, webTracks) {
+                    overviewLoading = true
+                    overview = withContext(Dispatchers.IO) {
+                        val zone = ZoneId.systemDefault()
+                        fun start(y: Int) = java.time.LocalDate.of(y, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+                        runCatching { Web(applicationContext).overview(start(chosen), start(chosen + 1)) }.getOrDefault(emptyList())
+                    }
+                    overviewLoading = false
                 }
             }
-            if (webTrackLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            webTrackError?.let { Text(it) }
-        } else {
-            TrackSelectorRow(list, current, onSelect)
         }
+        if (place == 1 && webTrackLoading || place == 2 && overviewLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
-        val shownFixes = if (showWebTracks && linked) webTrackFixes else fixes
-        val shownDist = remember(shownFixes) { shownFixes.zipWithNext { a, b -> a.distance(b) }.sum() }
-        val shownDur = remember(shownFixes) {
-            if (shownFixes.size >= 2) (shownFixes.last().time - shownFixes.first().time) / 1000L else 0L
-        }
-
+        val shownFixes = when (place) { 0 -> fixes; 1 -> webTrackFixes; else -> emptyList() }
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(380.dp)
+            modifier = Modifier.fillMaxWidth().height((resources.configuration.screenHeightDp * 0.5f).coerceAtLeast(300f).dp)
                 .clip(RoundedCornerShape(18.dp))
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
         ) {
             OsmMapView(
-                trackKey = if (showWebTracks && linked) "web:$selectedWebTrack" else current,
+                trackKey = when (place) { 0 -> current; 1 -> "web:$selectedWebTrack"; else -> "all:${overview.firstOrNull()?.firstOrNull()?.time}" },
                 fixes = shownFixes,
-                zones = zones,
-                photos = photos,
+                zones = if (showZones) zones else emptyList(),
+                photos = if (showPhotos) photos else emptyList(),
+                others = if (place == 2) overview else emptyList(),
+                style = style,
                 darkTheme = darkTheme,
                 centerTrigger = centerTrigger,
+                onPhoto = { openPhoto = it },
                 modifier = Modifier.fillMaxSize()
             )
             Surface(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                 shape = RoundedCornerShape(999.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
+                modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
             ) {
                 TextButton(onClick = { centerTrigger++ }) {
-                    Icon(Icons.Filled.MyLocation, contentDescription = "Zentrieren", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Filled.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Zentrieren", style = MaterialTheme.typography.labelMedium)
+                    Text("Ganz zeigen", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
+        Chips {
+            MapStyle.entries.forEach { m -> FilterChip(selected = style == m, onClick = { style = m }, label = { Text(m.title) }) }
+            if (linked) {
+                FilterChip(selected = showPhotos, onClick = { showPhotos = !showPhotos }, label = { Text("Fotos") })
+                FilterChip(selected = showZones, onClick = { showZones = !showZones }, label = { Text("Privatzonen") })
+            }
+        }
 
+        openPhoto?.let { photo -> PhotoDialog(photo, onDelete = null, onClose = { openPhoto = null }) }
+        if (place == 2) return
         if (shownFixes.isEmpty()) {
             EmptyStateCard(
-                title = if (showWebTracks) "Webkonto-Strecke auswählen" else "Noch keine lokale Strecke",
-                description = if (showWebTracks) "Tippe oben auf eine Webkonto-Strecke oder synchronisiere im Tab „Konto“."
-                else "Starte im Tab „Aufnahme“ eine GPS-Aufzeichnung. Privatzonen (${zones.size}) und Fotos (${photos.size}) sind bereits auf der Karte aktiv."
+                title = if (place == 1) "Keine Strecke ausgewählt" else "Noch keine Aufnahme",
+                description = if (place == 1) "Tippe oben auf eine Strecke oder gleiche im Tab „Konto“ ab."
+                else "Starte im Tab „Aufnahme“ oder importiere eine Datei im Tab „Konto“."
             )
             return
         }
 
+        val info = if (place == 0) list.firstOrNull { it.id == current } else null
+        val summary = remember(shownFixes, info) { info?.let { it.metres to it.climb } ?: Summary.of(shownFixes).let { it.metres to it.climb } }
+        val seconds = (shownFixes.last().time - shownFixes.first().time) / 1000L
+        val moving = remember(shownFixes) { movingSeconds(shownFixes) }
+        val title = info?.name ?: formatDate(shownFixes.first().time)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            KpiTile(Modifier.weight(1f), "Distanz", formatDistance(if (showWebTracks) shownDist else distance))
-            KpiTile(Modifier.weight(1f), "Dauer", formatDuration(if (showWebTracks) shownDur else durationSec))
+            KpiTile(Modifier.weight(1f), "Distanz", formatDistance(summary.first))
+            KpiTile(Modifier.weight(1f), "Dauer", formatDuration(seconds))
         }
         GelaendeCard(
-            title = formatDate(shownFixes.first().time),
-            subtitle = "${formatTime(shownFixes.first().time)} – ${formatTime(shownFixes.last().time)} · ${shownFixes.size} Punkte"
+            title = title,
+            subtitle = "${formatDate(shownFixes.first().time)}, ${formatClock(shownFixes.first().time)} bis ${formatClock(shownFixes.last().time)} · ${shownFixes.size} Punkte"
         ) {
-            DetailRow("Privatzonen auf Karte", zones.size.toString())
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            DetailRow("Foto-Pins auf Karte", photos.count { it.lat != null && it.lon != null }.toString())
+            DetailRow("Aufstieg", formatHeight(summary.second))
+            DetailRow("In Bewegung", formatDuration(moving))
+            if (moving > 0) DetailRow("Ø Tempo in Bewegung", formatSpeed(summary.first / moving))
+            HeightProfile(shownFixes)
+        }
+        val along = remember(photos, shownFixes) {
+            val range = shownFixes.first().time - 60_000..shownFixes.last().time + 60_000
+            photos.filter { (TrackImport.time(it.taken) ?: 0L) in range }
+        }
+        if (along.isNotEmpty()) GelaendeCard(title = "Fotos entlang der Strecke (${along.size})") { PhotoStrip(along) { openPhoto = it } }
+
+        GelaendeCard(title = "Strecke teilen", subtitle = if (zones.isEmpty()) null else "Punkte in deinen Privatzonen werden weggelassen.") {
+            Chips {
+                ExportFormat.entries.forEach { format ->
+                    OutlinedButton(onClick = {
+                        val track = ExportTrack(if (place == 0) current.orEmpty() else selectedWebTrack.orEmpty(), title, shownFixes)
+                        scope.launch { status = share(listOf(track), zones, format) }
+                    }) { Text(format.title) }
+                }
+            }
+            if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
+            if (!active || place == 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (info != null) TextButton(onClick = { renaming = info.name.orEmpty() }) { Text("Umbenennen") }
+                TextButton(onClick = { deleting = true }) { Text(if (place == 0) "Vom Gerät löschen" else "Aus Webkonto löschen", color = MaterialTheme.colorScheme.error) }
+            }
+        }
+        renaming?.let { name ->
+            AlertDialog(
+                onDismissRequest = { renaming = null },
+                title = { Text("Strecke benennen") },
+                text = { OutlinedTextField(name, { renaming = it.take(80) }, singleLine = true, label = { Text("Name") }) },
+                confirmButton = { TextButton(onClick = {
+                    renaming = null
+                    scope.launch(Dispatchers.IO) { info?.let { Tracks.get(applicationContext, owner).rename(it.id, name) }; Recorder.version.value++ }
+                }) { Text("Speichern") } },
+                dismissButton = { TextButton(onClick = { renaming = null }) { Text("Abbrechen") } }
+            )
+        }
+        if (deleting) AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Strecke löschen?") },
+            text = { Text(when {
+                place == 1 -> "Die Strecke wird aus dem Webkonto und von allen verbundenen Geräten gelöscht."
+                info?.pendingUpload == true -> "Diese Strecke ist noch nicht im Webkonto. Danach ist sie weg."
+                else -> "Die Strecke wird nur von diesem Gerät gelöscht. Im Webkonto bleibt sie erhalten."
+            }) },
+            confirmButton = { TextButton(onClick = {
+                deleting = false
+                val web = selectedWebTrack
+                scope.launch {
+                    status = try {
+                        withContext(Dispatchers.IO) {
+                            if (info != null) Tracks.get(applicationContext, owner).delete(info.id)
+                            else if (web != null) Web(applicationContext).deleteWebTrack(web)
+                        }
+                        Recorder.version.value++
+                        onChanged()
+                        "Gelöscht."
+                    } catch (e: WebError) { formatApiError(e.status)
+                    } catch (_: Exception) { "Löschen nicht möglich. Bitte Verbindung prüfen." }
+                }
+            }) { Text("Löschen", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Abbrechen") } }
+        )
+    }
+
+    @Composable
+    private fun PhotoStrip(photos: List<WebPhoto>, onOpen: (WebPhoto) -> Unit) {
+        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(photos.size, key = { photos[it].id }) { i ->
+                AccountPhoto(photos[i].id, 300, Modifier.size(104.dp).clip(RoundedCornerShape(12.dp))
+                    .clickable(onClickLabel = "Foto öffnen") { onOpen(photos[i]) }, label = photos[i].name.ifBlank { "Foto" })
+            }
         }
     }
+
+    private suspend fun share(tracks: List<ExportTrack>, zones: List<PrivacyZone>, format: ExportFormat): String = try {
+        val file = withContext(Dispatchers.IO) { TrackExport.file(applicationContext, tracks, zones, format) }
+        if (file == null) "Alle Punkte liegen in deinen Privatzonen."
+        else { TrackExport.share(this, file, format); "" }
+    } catch (_: Exception) { "Die Datei konnte nicht erstellt werden." }
 
     @Composable
     private fun StatsTab(
@@ -946,7 +1077,8 @@ class MainActivity : ComponentActivity() {
         linked: Boolean,
         statsYear: Int,
         onStatsYearChange: (Int) -> Unit,
-        webStats: WebStatsSummary?,
+        statYears: List<Int>,
+        webStats: YearStats?,
         webStatsLoading: Boolean,
         webStatsError: String?,
         onRetryWebStats: () -> Unit
@@ -969,7 +1101,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (linked && showWeb) {
-            val years = listOf(0) + (webStats?.years.orEmpty())
+            val years = listOf(0) + statYears
             if (years.size > 1) {
                 Row(
                     modifier = Modifier
@@ -990,40 +1122,11 @@ class MainActivity : ComponentActivity() {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
             if (webStatsError != null) {
-                GelaendeCard(title = "Abruf fehlgeschlagen", subtitle = webStatsError) {
+                GelaendeCard(title = if (webStats == null) "Abruf fehlgeschlagen" else "Letzter gespeicherter Stand", subtitle = webStatsError) {
                     Button(onClick = onRetryWebStats) { Text("Erneut laden") }
                 }
-                return
             }
-            val ws = webStats
-            if (ws == null) {
-                EmptyStateCard(
-                    title = "Webkonto-Statistik",
-                    description = "Tippe auf „Erneut laden“, um deine Statistik vom Webkonto abzurufen."
-                )
-                Button(modifier = Modifier.fillMaxWidth(), onClick = onRetryWebStats) { Text("Jetzt laden") }
-                return
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                KpiTile(Modifier.weight(1f), "Strecke", formatDistance(ws.metres.toDouble()))
-                KpiTile(Modifier.weight(1f), "Aktive Tage", ws.activeDays.toString())
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                KpiTile(Modifier.weight(1f), "Aufstieg", "${ws.climb} m")
-                KpiTile(Modifier.weight(1f), "Strecken", ws.tracks.toString())
-            }
-            GelaendeCard(
-                title = if (ws.year == 0) "Webkonto · Gesamt" else "Webkonto · ${ws.year}",
-                subtitle = "Synchronisiert von $ORIGIN"
-            ) {
-                DetailRow("GPS-Punkte", ws.points.toString())
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                DetailRow("Dauer unterwegs", formatDuration(ws.seconds))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                DetailRow("Fotos", ws.photos.toString())
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                DetailRow("Längste Serie", "${ws.streak} Tage")
-            }
+            if (webStats != null) AccountStats(webStats)
             return
         }
 
@@ -1035,24 +1138,63 @@ class MainActivity : ComponentActivity() {
             )
             return
         }
-        val avgKmh = if (durationSec > 0L) (distance / durationSec) * 3.6 else 0.0
-        val avgAcc = remember(fixes) { fixes.map { it.accuracy }.average() }
+        val info = list.firstOrNull { it.id == current }
+        val avgSpeed = if (durationSec > 0L) distance / durationSec else 0.0
+        val topSpeed = remember(fixes) { fixes.maxOfOrNull { it.speed ?: 0f }?.takeIf { it > 0 } }
+        val moving = remember(fixes) { movingSeconds(fixes) }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             KpiTile(Modifier.weight(1f), "Strecke", formatDistance(distance))
             KpiTile(Modifier.weight(1f), "Dauer", formatDuration(durationSec))
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            KpiTile(Modifier.weight(1f), "Ø Tempo", String.format(Locale.GERMANY, "%.1f km/h", avgKmh))
-            KpiTile(Modifier.weight(1f), "Ø Genauigkeit", "±${avgAcc.toInt()} m")
+            KpiTile(Modifier.weight(1f), "Ø Tempo", formatSpeed(if (moving > 0) distance / moving else avgSpeed))
+            KpiTile(Modifier.weight(1f), "Aufstieg", formatHeight(info?.climb ?: 0.0))
         }
         GelaendeCard(title = "Streckendetails", subtitle = "Lokale Übersicht (${list.size} gespeicherte Strecken)") {
             DetailRow("Aufgezeichnet am", formatDate(fixes.first().time))
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            DetailRow("Zeitraum", "${formatTime(fixes.first().time)} – ${formatTime(fixes.last().time)}")
+            DetailRow("Zeitraum", "${formatClock(fixes.first().time)} – ${formatClock(fixes.last().time)}")
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            DetailRow("In Bewegung", formatDuration(moving))
+            topSpeed?.let { DetailRow("Höchsttempo", formatSpeed(it.toDouble())) }
             DetailRow("GPS-Punkte", fixes.size.toString())
+            DetailRow("Webkonto", if (info?.pendingUpload == false && info.finished) "Gesichert" else "Noch nicht hochgeladen")
         }
+        GelaendeCard(title = "Höhenprofil") { HeightProfile(fixes) }
+    }
+
+    @Composable
+    private fun AccountStats(ws: YearStats) {
+        @Composable fun pair(a: Pair<String, String>, b: Pair<String, String>) =
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                KpiTile(Modifier.weight(1f), a.first, a.second)
+                KpiTile(Modifier.weight(1f), b.first, b.second)
+            }
+        pair("Strecke" to formatDistance(ws.metres), "Aktive Tage" to ws.activeDays.toString())
+        pair("Unterwegs" to formatDuration(ws.seconds), "Je aktivem Tag" to formatDistance(ws.perDay))
+        pair("Aufstieg" to formatHeight(ws.climb), "Abstieg" to formatHeight(ws.descent))
+        GelaendeCard(title = if (ws.year == 0) "Alle Jahre" else ws.year.toString()) {
+            ws.delta?.let { DetailRow("Gegenüber ${ws.year - 1}", (if (it < 0) "−" else "+") + formatDistance(kotlin.math.abs(it))) }
+            DetailRow("Strecken", ws.tracks.toString())
+            DetailRow("GPS-Punkte", String.format(Locale.GERMANY, "%,d", ws.points))
+            DetailRow("Fotos", ws.photos.toString())
+            DetailRow("Längste Serie", "${ws.streak} Tage")
+            if (ws.currentStreak > 0) DetailRow("Laufende Serie", "${ws.currentStreak} Tage")
+        }
+        if (ws.year == 0 && ws.years.size > 1) GelaendeCard(title = "Jahresvergleich") { BarChart(ws.years) }
+        if (ws.months.size == 12 && ws.metres > 0) GelaendeCard(title = "Monate") { BarChart(MONTHS.zip(ws.months)) }
+        if (ws.weekdays.size == 7 && ws.metres > 0) GelaendeCard(title = "Wochentage") { BarChart(WEEKDAYS.zip(ws.weekdays)) }
+        if (ws.longest != null || ws.steepest != null) GelaendeCard(title = "Rekorde") {
+            ws.longest?.let { DetailRow("Längster Tag, ${formatDay(it.first)}", formatDistance(it.second)) }
+            ws.steepest?.let { DetailRow("Meiste Höhenmeter, ${formatDay(it.first)}", formatHeight(it.second)) }
+            ws.months.getOrNull(ws.bestMonth - 1)?.let { DetailRow("Stärkster Monat, ${MONTHS[ws.bestMonth - 1]}", formatDistance(it)) }
+        }
+        if (ws.modes.isNotEmpty()) GelaendeCard(title = "Fortbewegung") { ShareList(ws.modes.map { modeTitle(it.first) to it.second }) }
+        if (ws.places.isNotEmpty()) GelaendeCard(title = "Häufige Orte") {
+            ws.places.take(10).forEach { DetailRow(it.name, "${it.visits} Besuche · ${String.format(Locale.GERMANY, "%.0f", it.hours)} Std.") }
+        }
+        if (ws.sources.isNotEmpty()) GelaendeCard(title = "Datenquellen") { ShareList(ws.sources.map { sourceTitle(it.first) to it.second }) }
     }
 
     @Composable
@@ -1063,7 +1205,7 @@ class MainActivity : ComponentActivity() {
                 .padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(label, modifier = Modifier.weight(1f).padding(end = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
         }
     }
@@ -1071,6 +1213,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AccountTab(
         id: String?,
+        tracks: List<TrackInfo>,
         owner: String,
         fixes: List<Fix>,
         active: Boolean,
@@ -1105,7 +1248,7 @@ class MainActivity : ComponentActivity() {
         var showImports by remember { mutableStateOf(false) }
         var importJobs by remember { mutableStateOf(emptyList<String>()) }
         var askDisconnect by remember { mutableStateOf(false) }
-        var askDelete by remember { mutableStateOf(false) }
+        var openPhoto by remember { mutableStateOf<WebPhoto?>(null) }
         var askLiveConfirm by remember { mutableStateOf(false) }
         var zoneRadius by rememberSaveable { mutableIntStateOf(250) }
 
@@ -1177,6 +1320,28 @@ class MainActivity : ComponentActivity() {
                 busy = false
                 uploadProgress = 0f
                 syncLive = null
+            }
+        }
+
+        val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) runTask {
+                val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Import"
+                val result = checkNotNull(contentResolver.openInputStream(uri)) { "Datei nicht lesbar." }.use {
+                    try { TrackImport.parse(it, name) }
+                    catch (e: IllegalStateException) { throw e }
+                    catch (_: Exception) { error("Die Datei ist beschädigt oder unvollständig.") }
+                }
+                check(result.tracks.isNotEmpty()) {
+                    if (result.undated > 0) "Die Punkte in dieser Datei haben keine Uhrzeit und lassen sich nicht einordnen."
+                    else "In der Datei wurden keine GPS-Punkte gefunden."
+                }
+                val db = Tracks.get(applicationContext, owner)
+                result.tracks.forEach { db.import(it.name, it.fixes) }
+                Recorder.version.value++
+                if (autoUpload) Background.syncSoon(applicationContext)
+                "${result.tracks.size} Strecken mit ${result.tracks.sumOf { it.fixes.size }} Punkten importiert." +
+                    if (result.undated > 0) " ${result.undated} Punkte ohne Uhrzeit ausgelassen." else ""
             }
         }
 
@@ -1279,7 +1444,7 @@ class MainActivity : ComponentActivity() {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Aufnahmen automatisch sichern", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         Text(if (waiting == 0) "Alle beendeten Strecken sind im Webkonto."
-                            else "$waiting beendete Strecken sind noch nicht im Webkonto.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            else if (waiting == 1) "Eine beendete Strecke fehlt noch im Webkonto." else "$waiting beendete Strecken fehlen noch im Webkonto.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked = autoUpload, onCheckedChange = onAutoUploadChange)
                 }
@@ -1368,30 +1533,17 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.width(8.dp))
                     Text("Foto auswählen & hochladen")
                 }
-                photos.take(5).forEach { ph ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(ph.name.ifBlank { "Foto" }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(ph.taken.take(16).replace('T', ' '), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        TextButton(
-                            enabled = !busy,
-                            onClick = {
-                                runTask {
-                                    val w = Web(applicationContext)
-                                    w.deletePhoto(ph.id)
-                                    val updated = photos.filterNot { it.id == ph.id }
-                                    withContext(Dispatchers.Main) { onPhotosUpdated(updated) }
-                                    "Foto aus Webkonto gelöscht."
-                                }
-                            }
-                        ) { Text("Löschen", color = MaterialTheme.colorScheme.error) }
+                if (photos.isNotEmpty()) PhotoStrip(remember(photos) { photos.sortedByDescending { it.taken } }) { openPhoto = it }
+            }
+            openPhoto?.let { photo ->
+                PhotoDialog(photo, onClose = { openPhoto = null }, onDelete = {
+                    openPhoto = null
+                    runTask {
+                        Web(applicationContext).deletePhoto(photo.id)
+                        withContext(Dispatchers.Main) { onPhotosUpdated(photos.filterNot { it.id == photo.id }) }
+                        "Foto aus dem Webkonto gelöscht."
                     }
-                }
+                })
             }
 
             // Privatzonen-Verwaltung (wie iOS)
@@ -1493,6 +1645,20 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        if (linked) GelaendeCard(title = "Einheiten", subtitle = "Gilt für die Website und beide Apps.") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(false to "Kilometer", true to "Meilen").forEach { (miles, label) ->
+                    FilterChip(selected = Units.miles.value == miles, enabled = !busy, label = { Text(label) }, onClick = {
+                        runTask {
+                            Web(applicationContext).setMiles(miles)
+                            withContext(Dispatchers.Main) { Units.miles.value = miles }
+                            "Einheit geändert."
+                        }
+                    })
+                }
+            }
+        }
+
         // Webkonto & Rechtliches
         GelaendeCard(title = "Konto, Passkeys & Datenschutz", subtitle = "Verwaltung im Browser") {
             OutlinedButton(
@@ -1511,60 +1677,23 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Lokaler GPX-Export & Löschen
-        if (id != null && fixes.isNotEmpty()) {
-            GelaendeCard(
-                title = "GPX-Export",
-                subtitle = if (zones.isEmpty()) "Exportiert die ausgewählte Strecke als GPX 1.1."
-                else "Privatzonen-Schutz aktiv (${zones.size} Zonen werden ausgeblendet)."
-            ) {
-                OutlinedButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !busy && !active,
-                    onClick = {
-                        val ok = GpxExport.shareGpx(this@MainActivity, id, fixes, zones)
-                        if (!ok) {
-                            isError = true
-                            status = "Alle Punkte liegen innerhalb deiner Privatzonen – nichts zu exportieren."
-                        }
+        GelaendeCard(title = "Dateien", subtitle = "Importierte Strecken erscheinen unter Karte → Aufnahmen und lassen sich ins Webkonto laden.") {
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = { importer.launch(arrayOf("*/*")) }) {
+                Text("GPX, GeoJSON, KML oder Takeout importieren")
+            }
+            if (tracks.isNotEmpty()) {
+                Text("Alle Aufnahmen dieses Geräts exportieren (${tracks.size})", style = MaterialTheme.typography.bodySmall)
+                Chips {
+                    ExportFormat.entries.forEach { format ->
+                        OutlinedButton(enabled = !busy, onClick = {
+                            runTask {
+                                val db = Tracks.get(applicationContext, owner)
+                                share(tracks.map { ExportTrack(it.id, it.name ?: formatDate(it.started), db.read(it.id)) }, zones, format)
+                            }
+                        }) { Text(format.title) }
                     }
-                ) {
-                    Text("Aktuelle Strecke als GPX teilen")
                 }
             }
-        }
-        if (id != null && !active) {
-            OutlinedButton(
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !busy,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                onClick = { askDelete = true }
-            ) {
-                Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Aktuelle Strecke lokal löschen")
-            }
-        }
-
-        if (askDelete && id != null) {
-            AlertDialog(
-                onDismissRequest = { askDelete = false },
-                title = { Text("Strecke lokal löschen?") },
-                text = { Text("Die gewählte Strecke wird nur von diesem Gerät gelöscht. Bereits hochgeladene Daten im Webkonto bleiben erhalten.") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        askDelete = false
-                        runTask {
-                            Tracks.get(applicationContext, owner).delete(id)
-                            withContext(Dispatchers.Main) { onCleared() }
-                            Recorder.version.value++
-                            "Strecke lokal gelöscht."
-                        }
-                    }) { Text("Löschen", color = MaterialTheme.colorScheme.error) }
-                },
-                dismissButton = { TextButton(onClick = { askDelete = false }) { Text("Abbrechen") } }
-            )
         }
 
         if (showImports && linked) {
@@ -1626,7 +1755,7 @@ class MainActivity : ComponentActivity() {
     private fun GelaendeCard(
         title: String,
         subtitle: String? = null,
-        content: @Composable () -> Unit
+        content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
     ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -1828,14 +1957,4 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-
-    private fun formatDate(ms: Long): String =
-        DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.GERMANY)
-            .withZone(ZoneId.systemDefault())
-            .format(Instant.ofEpochMilli(ms))
-
-    private fun formatTime(ms: Long): String =
-        DateTimeFormatter.ofPattern("HH:mm", Locale.GERMANY)
-            .withZone(ZoneId.systemDefault())
-            .format(Instant.ofEpochMilli(ms))
 }

@@ -48,6 +48,7 @@ open class Web(context: Context) {
             zones = mirror.items("zone").map { o -> PrivacyZone(o.getString("id"), o.getDouble("lat"), o.getDouble("lon"), o.getDouble("radius")) },
             photos = mirror.items("photo").map { o -> WebPhoto(o.getString("id"), o.optString("name", ""), o.optString("taken", ""),
                 if (o.isNull("lat")) null else o.optDouble("lat"), if (o.isNull("lon")) null else o.optDouble("lon")) },
+            miles = mirror.items("settings").firstOrNull()?.optJSONObject("data")?.optString("units") == "mi",
             webTracks = mirror.items("track").filter { !it.isNull("first") && it.optInt("points") > 0 }
                 .map { WebTrack(it.getString("id"), it.getDouble("first").toLong(), it.getDouble("last").toLong(), it.getInt("points")) }
                 .sortedByDescending { it.last }
@@ -55,7 +56,7 @@ open class Web(context: Context) {
     }
 
     fun savedSnapshot() = if (linked()) snapshot(Mirror.get(appContext, workspace()))
-        else SyncSnapshot(emptyList(), emptyList(), emptyList())
+        else SyncSnapshot(emptyList(), emptyList(), false, emptyList())
 
     open fun isWifiConnected(): Boolean {
         val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return true
@@ -85,6 +86,8 @@ open class Web(context: Context) {
         store.all.keys.filter { it.startsWith("upload:$oldOwner:") }.forEach { cleanup.remove(it) }
         cleanup.commit()
         appContext.deleteDatabase("web-" + databaseName(oldOwner))
+        photoFolder(oldOwner).deleteRecursively()
+        Unit
     }
 
     private fun request(
@@ -232,31 +235,51 @@ open class Web(context: Context) {
         return waiting.size
     }
 
-    fun fetchStats(year: Int = 0, tz: String = TimeZone.getDefault().id): WebStatsSummary {
+    fun fetchStats(year: Int = 0, tz: String = TimeZone.getDefault().id): YearStats {
+        val owner = workspace()
         val encTz = URLEncoder.encode(tz, "UTF-8")
         val json = request(method = "GET", path = "sync/stats/${year.toString().padStart(4, '0')}?tz=$encTz", auth = true)
-        val yearsObj = json.optJSONObject("years")
-        val years = buildList {
-            if (yearsObj != null) {
-                val keys = yearsObj.keys()
-                while (keys.hasNext()) {
-                    keys.next().toIntOrNull()?.let { add(it) }
-                }
-            }
-        }.sortedDescending()
-        return WebStatsSummary(
-            year = json.optInt("year", year),
-            metres = json.optLong("metres", 0L),
-            seconds = json.optLong("seconds", 0L),
-            climb = json.optLong("climb", 0L),
-            points = json.optLong("points", 0L),
-            tracks = json.optInt("tracks", 0),
-            activeDays = json.optInt("active_days", 0),
-            photos = json.optInt("photos", 0),
-            streak = json.optInt("streak", 0),
-            years = years
-        )
+        check(workspace() == owner && linked()) { "Das Konto wurde inzwischen gewechselt." }
+        Mirror.get(appContext, owner).saveStats(year, json)
+        return YearStats(json)
     }
+
+    /** Last received statistics, also without a connection. */
+    fun savedStats(year: Int): YearStats? = if (linked()) Mirror.get(appContext, workspace()).stats(year)?.let(::YearStats) else null
+
+    private fun photoFolder(owner: String) = java.io.File(appContext.cacheDir, "photos/$owner")
+
+    fun photo(id: String): ByteArray {
+        val folder = photoFolder(workspace())
+        val file = java.io.File(folder, UUID.fromString(id).toString())
+        if (file.isFile) return file.readBytes()
+        check(!wlanOnly() || isWifiConnected()) { "Nur im WLAN erlaubt." }
+        val conn = URL("$ORIGIN/api/v1/sync/photos/${file.name}").openConnection() as HttpsURLConnection
+        val bytes = try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 15000
+            conn.readTimeout = 30000
+            conn.setRequestProperty("Origin", ORIGIN)
+            conn.setRequestProperty("X-Web1", "1")
+            conn.setRequestProperty("Authorization", "Bearer " + checkNotNull(store.getString("key", null)))
+            if (conn.responseCode != 200) throw WebError(conn.responseCode, retryAfter(conn))
+            conn.inputStream.use { it.readBytes() }
+        } finally { conn.disconnect() }
+        folder.mkdirs()
+        val part = java.io.File.createTempFile("photo", null, folder)
+        part.writeBytes(bytes)
+        part.renameTo(file)
+        return bytes
+    }
+
+    /** The unit is an account setting and applies to website and both apps. */
+    fun setMiles(miles: Boolean) {
+        request("PUT", "sync/settings", JSONObject().put("units", if (miles) "mi" else "km"))
+    }
+
+    /** All tracks of a period for the overview map, thinned for drawing. */
+    fun overview(from: Long, until: Long): List<List<Fix>> =
+        if (linked()) Mirror.get(appContext, workspace()).overview(from, until) else emptyList()
 
     fun importJobs(): List<String> {
         val owner = workspace()
@@ -384,6 +407,7 @@ open class Web(context: Context) {
     fun deletePhoto(id: String) {
         request(method = "DELETE", path = "sync/photos/$id", auth = true)
         Mirror.get(appContext, workspace()).remove("photo", id)
+        java.io.File(photoFolder(workspace()), id).delete()
     }
 
     fun uploadPhoto(jpegBytes: ByteArray, takenIso: String, lat: Double?, lon: Double?, name: String): String {
