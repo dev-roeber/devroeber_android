@@ -42,6 +42,8 @@ fun FinishSheet(info: TrackInfo, owner: String, onClose: (name: String) -> Unit,
     val context = LocalContext.current.applicationContext
     var name by remember(info.id) { mutableStateOf(info.name.orEmpty()) }
     val fixes by produceState(emptyList<Fix>(), info.id) { value = withContext(Dispatchers.IO) { runCatching { Tracks.get(context, owner).read(info.id) }.getOrDefault(emptyList()) } }
+    val live by produceState(false, info.id) { value = withContext(Dispatchers.IO) { runCatching { Tracks.get(context, owner).sentLive(info.id) }.getOrDefault(false) } }
+    var sure by remember(info.id) { mutableStateOf(false) }
     val short = info.metres < 50
     ModalBottomSheet(onDismissRequest = { onClose(name) }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.background) {
         Column(Modifier.verticalScroll(rememberScrollState()).imePadding().padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -56,9 +58,10 @@ fun FinishSheet(info: TrackInfo, owner: String, onClose: (name: String) -> Unit,
             }
             KpiTile(Modifier.fillMaxWidth(), "In Bewegung", formatDuration(computed(0L, fixes) { movingSeconds(fixes) }))
             if (!short) OutlinedTextField(name, { name = it.take(80) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Name, wenn du magst") }, shape = RoundedCornerShape(14.dp))
-            if (info.uploaded > 0) small("Schon im Webkonto gesichert. Löschen betrifft nur dieses Gerät.")
+            if (live) small("Live gesendet. Löschen betrifft nur dieses Gerät, im Webkonto bleibt sie.")
+            else if (info.uploaded > 0) small("Schon im Webkonto gesichert. Löschen betrifft nur dieses Gerät.")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onDelete) { Text("Löschen", color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = { if (short || sure) onDelete() else sure = true }) { Text(if (sure) "Wirklich löschen" else "Löschen", color = MaterialTheme.colorScheme.error) }
                 Spacer(Modifier.weight(1f))
                 if (short) Button(onClick = { onClose(name) }) { Text("Behalten") }
                 else {

@@ -229,12 +229,12 @@ class Mirror(context: Context, owner: String) :
         "SELECT s.track FROM samples s JOIN items i ON i.kind='track' AND i.id=s.track AND i.dirty=0 JOIN state ON ready=1 GROUP BY s.track ORDER BY MAX(s.time) DESC", null
     ).use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
 
-    fun overview(from: Long, until: Long): List<List<Fix>> {
+    fun overview(from: Long, until: Long, tolerance: Double = 12.0): List<List<Fix>> {
         val out = ArrayList<List<Fix>>()
         var part = ArrayList<Fix>()
         var track: String? = null
         fun close() {
-            if (part.size > 1) out.add(simplify(part, 12.0, 20))
+            if (part.size > 1) out.add(simplify(part, tolerance, 20))
             part = ArrayList()
         }
         readableDatabase.rawQuery(
@@ -252,6 +252,12 @@ class Mirror(context: Context, owner: String) :
         close()
         return out
     }
+
+    /** Points around a place, in order, for [DayBook.near]. */
+    fun around(box: DoubleArray, step: (String, Fix) -> Unit) = readableDatabase.rawQuery(
+        "SELECT s.track,time,lat,lon,seg,seq FROM samples s JOIN items i ON i.kind='track' AND i.id=s.track AND i.dirty=0 JOIN state ON ready=1 " +
+            "WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? ORDER BY s.track,seg,seq", box.map { it.toString() }.toTypedArray()
+    ).use { rows -> while (rows.moveToNext()) step(rows.getString(0), Fix(rows.getLong(1), rows.getDouble(2), rows.getDouble(3), Float.NaN, null, rows.getInt(4), rows.getInt(5))) }
 
     /** Every visible point of a track in order, one at a time. */
     private fun each(id: String, step: (Fix) -> Unit) = readableDatabase.rawQuery(

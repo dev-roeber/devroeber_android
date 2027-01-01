@@ -187,6 +187,11 @@ class Tracks private constructor(context: Context, val owner: String) :
         arrayOf((time - 300_000).toString(), (time + 300_000).toString(), time.toString())
     ).use { if (it.moveToFirst()) it.getDouble(0) to it.getDouble(1) else null }
 
+    /** Points around a place, in order, for [DayBook.near]. */
+    fun around(box: DoubleArray, step: (String, Fix) -> Unit) = readableDatabase.rawQuery(
+        "SELECT $FIX_COLUMNS,track FROM fixes WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? ORDER BY track,time", box.map { it.toString() }.toTypedArray()
+    ).use { rows -> while (rows.moveToNext()) step(rows.getString(rows.columnCount - 1), fix(rows)) }
+
     fun latest(id: String): Fix? = readableDatabase.rawQuery(
         "SELECT $FIX_COLUMNS FROM fixes WHERE track=? ORDER BY time DESC LIMIT 1", arrayOf(id)
     ).use { if (it.moveToFirst()) fix(it) else null }
@@ -222,6 +227,10 @@ class Tracks private constructor(context: Context, val owner: String) :
     fun liveSent(id: String, until: Long) = writableDatabase.execSQL(
         "UPDATE tracks SET live=? WHERE id=? AND live IS NOT NULL AND live<?", arrayOf<Any>(until, id, until)
     )
+
+    /** Whether at least part of this track went out live. */
+    fun sentLive(id: String): Boolean = readableDatabase.rawQuery(
+        "SELECT live IS NOT NULL FROM tracks WHERE id=?", arrayOf(id)).use { it.moveToFirst() && it.getInt(0) == 1 }
 
     fun liveWaiting(): Int = readableDatabase.rawQuery(
         "SELECT COUNT(*) FROM tracks t JOIN fixes f ON f.track=t.id AND f.time>t.live WHERE t.live IS NOT NULL AND t.live<t.last", null

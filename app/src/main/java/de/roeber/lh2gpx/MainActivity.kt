@@ -501,6 +501,7 @@ class MainActivity : ComponentActivity() {
                         day = shownDay,
                         revision = accountRevision,
                         onDayClosed = { shownDay = null },
+                        onDay = { shownDay = it },
                         owner = owner,
                         active = active,
                         paused = paused,

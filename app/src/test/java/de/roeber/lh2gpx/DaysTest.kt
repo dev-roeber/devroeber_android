@@ -149,4 +149,23 @@ class DaysTest {
             assertTrue(mirror.days().isEmpty())
         }
     }
+
+    @Test fun periodsAndPlaces() {
+        val zone = java.time.ZoneId.of("Europe/Berlin")
+        val days = listOf("2025-12-31", "2026-01-01", "2026-03-05", "2026-03-07").map { DaySum(it, 1000.0, 60, 0.0) }
+        assertEquals(listOf(2026, 2025), Period.choices(Period.Kind.YEAR, days))
+        assertEquals(listOf(202603, 202601, 202512), Period.choices(Period.Kind.MONTH, days))
+        assertEquals("März 2026", Period.title(202603))
+        assertEquals(31 * 86_400_000L - 3_600_000, Period.range(202603, zone).let { it.second - it.first })
+        // A fast way passes between two far points.
+        val a = Fix(0, 53.0, 8.0, 5f); val b = Fix(60_000, 53.0, 8.02, 5f)
+        assertEquals(111.0, metresToLine(53.001, 8.01, a, b), 2.0)
+        assertTrue(metresToLine(53.0, 8.03, a, b) > 600)
+        assertEquals(60.0, PlayState.seconds(500), 0.0)
+        assertEquals(0, Radar.clean(0x4D7E7E7E)); assertEquals(0, Radar.clean(0xFFFB00FF.toInt())); assertEquals(0xFF01FF01.toInt(), Radar.clean(0xFF01FF01.toInt()))
+        val photo = LibraryPhoto(1, 1_000_000, 53.001, 8.01)
+        assertTrue(Library.along(photo, listOf(listOf(a, b))))
+        assertTrue(Library.known(photo, listOf(WebPhoto("x", "", "1970-01-01T00:16:41Z", 53.001, 8.01))))
+        assertFalse(Library.known(photo, listOf(WebPhoto("x", "", "1970-01-01T00:17:41Z", 53.001, 8.01))))
+    }
 }

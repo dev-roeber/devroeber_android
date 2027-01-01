@@ -115,20 +115,43 @@ object DayBook {
                 .flatMap { info -> splitFixes(tracks.read(info.id, from - 1).takeWhile { it.time < until }) }.filter { it.size > 1 }
     }
 
-    /** Every way of a year, or the newest 60 for year 0: the account plus what only this phone has, thinned for drawing. */
-    fun ways(context: Context, year: Int, zone: ZoneId = ZoneId.systemDefault()): List<List<Fix>> {
-        fun start(y: Int) = LocalDate.of(y, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+    /** Every way of a [Period], or the newest 60: the account plus what only this phone has, thinned for drawing and in the order of time. */
+    fun ways(context: Context, code: Int, zone: ZoneId = ZoneId.systemDefault()): List<List<Fix>> {
+        val (start, end) = Period.range(code, zone)
         val known = account(context)
         val tracks = Tracks.get(context, Web.workspace(context))
-        val own = local(context, known).filter { year == 0 || it.started < start(year + 1) && it.last >= start(year) }
-        val (web, mine) = if (year != 0) Web(context).overview(start(year), start(year + 1)) to own else {
+        val own = local(context, known).filter { it.started < end && it.last >= start }
+        val (web, mine) = if (code != 0) Web(context).overview(start, end, if (code == 1) 25.0 else 12.0) to own else {
             val from = (known.filterNot { it.collection }.map { it.first } + own.map { it.started }).sortedDescending().getOrElse(59) { Long.MIN_VALUE }
             val single = known.filterNot { it.collection }
             // With nothing but an import, its last month is what is new.
             (if (single.isEmpty() && own.isEmpty()) known.maxOfOrNull { it.last }?.let { Web(context).overview(it - COLLECTION_MS, it + 1) }.orEmpty()
             else single.filter { it.first >= from }.let { if (it.isEmpty()) emptyList() else Web(context).newest(it) }) to own.filter { it.started >= from }
         }
-        return web + mine.flatMap { info -> splitFixes(tracks.read(info.id)).filter { it.size > 1 }.map { simplify(it, 6.0, 20) } }
+        return (web + mine.flatMap { info -> splitFixes(tracks.read(info.id, start - 1).takeWhile { it.time < end }).filter { it.size > 1 }.map { simplify(it, 6.0, 20) } }).sortedBy { it.first().time }
+    }
+
+    /** The days with a way within [metres] of a place, newest first. */
+    fun near(context: Context, lat: Double, lon: Double, metres: Double = 150.0, zone: ZoneId = ZoneId.systemDefault()): List<String> {
+        // Wider than asked for, so that a fast way whose points lie far apart is not missed.
+        val high = 3_000 / 111_195.0
+        val wide = high / kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.05)
+        val box = doubleArrayOf(lat - high, lat + high, lon - wide, lon + wide)
+        val hits = HashSet<String>()
+        var track = ""
+        var last: Fix? = null
+        val look = { id: String, fix: Fix ->
+            val before = last?.takeIf { id == track && it.connectedTo(fix) } ?: fix
+            if (metresToLine(lat, lon, before, fix) <= metres) hits += Instant.ofEpochMilli(fix.time).atZone(zone).toLocalDate().toString()
+            track = id; last = fix
+        }
+        val owner = Web.workspace(context)
+        val known = account(context)
+        if (known.isNotEmpty()) Mirror.get(context, owner).around(box, look)
+        val mine = local(context, known).map { it.id }.toSet()
+        last = null
+        Tracks.get(context, owner).around(box) { id, fix -> if (id in mine) look(id, fix) }
+        return hits.sortedDescending()
     }
 
     fun metres(days: List<DaySum>, from: LocalDate, to: LocalDate) =

@@ -96,6 +96,10 @@ fun AccountTab(
     var importJobs by remember { mutableStateOf(emptyList<String>()) }
     var askDisconnect by remember { mutableStateOf(false) }
     var openPhoto by remember { mutableStateOf<WebPhoto?>(null) }
+    var library by remember { mutableStateOf(false) }
+    if (library) PhotoImport("Alle Fotos", 0, Long.MAX_VALUE, photos, zones, { library = false }) {
+        scope.launch { withContext(Dispatchers.IO) { runCatching { Web(context).savedSnapshot() }.getOrNull() }?.let(onSnapshotUpdated) }
+    }
     var askLiveConfirm by remember { mutableStateOf(false) }
     var zoneRadius by rememberSaveable { mutableIntStateOf(250) }
 
@@ -455,6 +459,7 @@ fun AccountTab(
                 Spacer(Modifier.width(8.dp))
                 Text("Foto auswählen & hochladen")
             }
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = { library = true }) { Text("Fotos aus Mediathek") }
             if (photos.isNotEmpty()) PhotoStrip(remember(photos) { photos.sortedByDescending { it.taken } }) { openPhoto = it }
         }
             GelaendeCard(title = "Importe im Webkonto", subtitle = "Große Dateien lädst du im Browser hoch.") {

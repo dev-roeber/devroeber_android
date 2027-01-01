@@ -335,8 +335,8 @@ open class Web(context: Context) {
     }
 
     /** All tracks of a period for the overview map, thinned for drawing. */
-    fun overview(from: Long, until: Long): List<List<Fix>> =
-        if (linked()) Mirror.get(appContext, workspace()).overview(from, until) else emptyList()
+    fun overview(from: Long, until: Long, tolerance: Double = 12.0): List<List<Fix>> =
+        if (linked()) Mirror.get(appContext, workspace()).overview(from, until, tolerance) else emptyList()
 
     fun importJobs(): List<String> {
         val owner = workspace()
