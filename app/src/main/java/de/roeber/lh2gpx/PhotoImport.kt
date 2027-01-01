@@ -70,7 +70,7 @@ object Library {
 
     /** Already in the account: same moment within two seconds, same place. */
     fun known(photo: LibraryPhoto, account: List<WebPhoto>) = account.any { w ->
-        w.lat != null && w.lon != null && TrackImport.time(w.taken)?.let { kotlin.math.abs(it - photo.taken) <= 2_000 } == true && haversineMetres(w.lat, w.lon, photo.lat, photo.lon) < 30
+        w.lat != null && w.lon != null && TrackImport.time(w.taken)?.let { kotlin.math.abs(it - photo.taken) <= 2_000 } == true && haversineMetres(w.lat, w.lon, photo.lat, photo.lon) <= 50
     }
 
     /** Within 500 metres of a way of the same day. */

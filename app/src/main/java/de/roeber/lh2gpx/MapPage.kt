@@ -473,7 +473,7 @@ private fun LayerSheet(
             if (drawing == 2) small("Je öfter du dort warst, desto heller.")
         }
         GelaendeCard(title = "Auf der Karte zeigen") {
-            SwitchRow("Regenradar", "Regen über Deutschland, 1 Std. zurück bis 2 Std. voraus.", radar, change = onRadar)
+            SwitchRow("Regenradar", "Regen über Deutschland, 1 Std. zurück, fast 2 Std. voraus.", radar, change = onRadar)
             if (linked) SwitchRow("Fotos", "Wo du sie aufgenommen hast.", photos, change = onPhotos)
             if (linked) SwitchRow("Privatzonen", "Punkte in diesen Bereichen werden ausgeblendet.", zones, change = onZones)
         }

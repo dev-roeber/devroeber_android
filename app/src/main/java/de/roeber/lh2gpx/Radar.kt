@@ -31,7 +31,7 @@ import kotlin.math.abs
 
 /** Rain over Germany from the free service of the Deutscher Wetterdienst: one picture per quarter of an hour. */
 class Radar(now: Long = System.currentTimeMillis()) {
-    val times = (-4..8).map { now / STEP * STEP + it * STEP }
+    val times = (-4..7).map { now / STEP * STEP + it * STEP }
     val frames = mutableStateMapOf<Long, Bitmap>()
     var at by mutableIntStateOf(4)
     var playing by mutableStateOf(false)
