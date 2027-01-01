@@ -111,10 +111,8 @@ object MapData {
     }
 
     fun prepare(context: android.content.Context, style: Style, dark: Boolean) {
-        val trial = runCatching { java.io.File(context.filesDir, "trial").readText() }.getOrDefault("")
-        if ('n' !in trial) germanNames(style)
-        if ('r' !in trial) runCatching { relief(style) }
-        if ('o' in trial) { LAYERS.forEach { style.addSource(GeoJsonSource("own-$it")) }; return }
+        germanNames(style)
+        runCatching { relief(style) }
         LAYERS.forEach { if (style.getSource("own-$it") == null) style.addSource(GeoJsonSource("own-$it")) }
         layers(color(dark)).forEach { style.addLayer(it) }
         ContextCompat.getDrawable(context, android.R.drawable.ic_menu_camera)?.let { icon ->
@@ -168,7 +166,7 @@ object MapData {
 /** A phone without working graphics shows a line of text instead of ending the app. */
 private fun create(context: android.content.Context): MapView? = try {
     MapLibre.getInstance(context)
-    MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(!java.io.File(context.filesDir, "trial").let { it.exists() && 't' in it.readText() }).compassGravity(Gravity.TOP or Gravity.START)
+    MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true).compassGravity(Gravity.TOP or Gravity.START)
         .camera(CameraPosition.Builder().target(LatLng(51.2, 10.4)).zoom(4.5).build())
         .logoEnabled(false).attributionGravity(Gravity.BOTTOM or Gravity.END)).apply { onCreate(null) }
 } catch (_: Throwable) { null }
@@ -237,12 +235,13 @@ fun TrackMap(
         val box = withContext(Dispatchers.Default) { MapData.bounds(content.fixes.ifEmpty { content.others.flatten() }) } ?: return@LaunchedEffect
         val edge = (36 * context.resources.displayMetrics.density).toInt()
         view.post {
-            val around = m.getCameraForLatLngBounds(box, intArrayOf(edge, edge, edge, edge)) ?: return@post
+            // Measured from above: a tilted map would answer with a view that is too close.
+            val around = m.getCameraForLatLngBounds(box, intArrayOf(edge, edge, edge, edge), 0.0, 0.0) ?: return@post
             m.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(around).zoom(minOf(around.zoom, 16.0)).tilt(if (tilted) MapData.TILT else 0.0).build()))
         }
     }
     LaunchedEffect(map, tilted) {
-        map?.let { it.easeCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(it.cameraPosition).tilt(if (tilted) MapData.TILT else 0.0).build()), 500) }
+        map?.easeCamera(CameraUpdateFactory.tiltTo(if (tilted) MapData.TILT else 0.0), 500)
     }
     val last = content.fixes.lastOrNull()
     LaunchedEffect(last, follow) {

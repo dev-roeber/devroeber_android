@@ -1855,6 +1855,11 @@ class MainActivity : ComponentActivity() {
             ) {
                 Text("Datenschutzerklärung lesen")
             }
+            // Required notice: the web account fills in missing altitudes from this elevation model.
+            Text("Karten: © OpenStreetMap, OpenFreeMap, OpenTopoMap (CC BY-SA), EOX mit Copernicus-Daten. Relief: Mapzen, SRTM. " +
+                "Fehlende Höhen ergänzt das Webkonto: Produced using Copernicus WorldDEM-30 © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018 " +
+                "provided under COPERNICUS by the European Union and ESA; all rights reserved.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         GelaendeCard(title = "Dateien", subtitle = "Importierte Strecken erscheinen unter Karte → Aufnahmen und lassen sich ins Webkonto laden.") {
