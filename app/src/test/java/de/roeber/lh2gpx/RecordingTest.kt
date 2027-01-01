@@ -101,7 +101,13 @@ class RecordingTest {
     private fun idle() {
         // Recording thread, then notifications and state on the main thread.
         repeat(3) {
-            ShadowLooper.getAllLoopers().filter { it.thread.isAlive }.forEach { shadowOf(it).idle() }
+            ShadowLooper.getAllLoopers().filter { it.thread.isAlive }.forEach {
+                try { shadowOf(it).idle() } catch (e: IllegalStateException) {
+                    // The thread of a service that was just ended may quit between the check and the call.
+                    it.thread.join(2000)
+                    if (it.thread.isAlive) throw e
+                }
+            }
         }
     }
 
