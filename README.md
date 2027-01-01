@@ -2,7 +2,7 @@
 
 Native App zum [LH2GPX-Webkonto](https://lh2gpx.devroeber.de/), mit dem Ziel desselben Funktionsumfangs wie die iOS-App.
 
-## Aktueller Stand 01.01.2027 (Version 1.3.0)
+## Aktueller Stand 01.01.2027 (Version 1.3.1)
 
 - **Aufnahme:** sieben Profile (1 bis 300 s), Vordergrunddienst. Beendet Android den Prozess, setzt die App dieselbe Strecke fort, auch nach Neustart oder Update (bis 12 Stunden Lücke). Ohne „Immer zulassen“ oder nach einem Startverbot kommt eine Mitteilung.
 - **Pause:** in der App, der Mitteilung und im Widget. Sie zählt weder als Zeit noch als Strecke und endet nach 12 Stunden mit der Aufnahme.
