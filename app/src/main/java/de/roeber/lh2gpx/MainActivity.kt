@@ -143,6 +143,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) readStart(intent)
         val prefs = getSharedPreferences("ui_prefs", MODE_PRIVATE)
         val initialMode = ThemeMode.fromKey(prefs.getString("theme", ThemeMode.SYSTEM.key))
+        enableEdgeToEdge()
         setContent {
             var themeMode by rememberSaveable { mutableStateOf(initialMode) }
             val systemDark = isSystemInDarkTheme()
@@ -513,8 +514,9 @@ class MainActivity : ComponentActivity() {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(scroll)
+                    // Outside the scrolling part: nothing slides behind the clock.
                     .padding(top = inset.calculateTopPadding())
+                    .verticalScroll(scroll)
                     .widthIn(max = 720.dp)
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)

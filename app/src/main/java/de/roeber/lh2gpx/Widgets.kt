@@ -123,7 +123,7 @@ object Widgets {
                 val today = LocalDate.now()
                 val then = DayBook.days(context).filter { it.metres >= 300 }.map { LocalDate.parse(it.day) to it.metres }
                     .filter { (day, _) -> day.year < today.year && day.monthValue == today.monthValue && day.dayOfMonth == today.dayOfMonth }.maxByOrNull { it.first }
-                if (then == null) text("RÜCKBLICK", "Nichts", "An diesem Tag warst du in früheren Jahren nicht unterwegs.")
+                if (then == null) text("RÜCKBLICK", "Noch leer", "Heute vor Jahren: kein Weg.")
                 else {
                     val years = today.year - then.first.year
                     text("HEUTE VOR " + (Notices.AGO.getOrNull(years) ?: "$years Jahren").uppercase(), formatDistance(then.second), formatDay(then.first.toString()))

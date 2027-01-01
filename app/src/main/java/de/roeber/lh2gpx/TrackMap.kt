@@ -151,9 +151,9 @@ object MapData {
             PropertyFactory.fillOpacity(0.16f), PropertyFactory.fillOutlineColor(tone("#B42318"))),
         line("others", "others", tone(color), 2.2f, 0.55f),
         // Translucent lines add up: the more often a way was taken, the brighter it glows.
-        line("heat-glow", "heat", tone("#DC2626"), 10f, 0.2f, 6f),
-        line("heat-warm", "heat", tone("#F59E0B"), 4.5f, 0.38f, 2f),
-        line("heat-core", "heat", tone("#FDE68A"), 1.8f, 0.5f),
+        line("heat-glow", "heat", tone("#DC2626"), 12f, 0.4f, 6f),
+        line("heat-warm", "heat", tone("#F59E0B"), 5f, 0.6f, 1.5f),
+        line("heat-core", "heat", tone("#FDE68A"), 2f, 0.7f),
         line("track-edge", "track", tone("#FFFFFF"), 7f),
         line("track", "track", own, 4.5f),
         line("flown", "flown", tone(color), 6f),
@@ -269,22 +269,24 @@ fun TrackMap(
         var drawn = 0L
         // The next step waits for the picture of the last one. Without this a slow phone only queues steps and the map stands still.
         val painted = java.util.concurrent.atomic.AtomicBoolean(true)
-        val watch = MapView.OnDidFinishRenderingFrameListener { _, _, _ -> painted.set(true) }
+        var steps = 0; var pictures = 0; var told = 0L
+        val watch = MapView.OnDidFinishRenderingFrameListener { _, _, _ -> pictures++; painted.set(true) }
         view.addOnDidFinishRenderingFrameListener(watch)
         try { while (true) withFrameNanos { now ->
+            if (now - told > 2_000_000_000L) { told = now; android.util.Log.i("LH2GPX", "Flug: ${flightAt().toInt()} m, $steps Schritte, $pictures Bilder, Zoom ${m.cameraPosition.zoom}") }
             if (!painted.get() && now - before < 400_000_000L) return@withFrameNanos
             val at = flightAt()
             val target = flight.heading(at) ?: heading
             val moved = at != shown || kotlin.math.abs((target - heading + 540) % 360 - 180) > 0.2
             if (moved) runCatching {
-                painted.set(false)
+                painted.set(false); steps++
                 val spot = flight.at(at)
                 heading = Flight.turn(heading, target, if (before == 0L) 1.0 else 1 - kotlin.math.exp(-(now - before) / 0.5e9))
                 m.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(LatLng(spot.lat, spot.lon))
                     .zoom(Flight.zoom(flight.camera, spot.lat, tall)).bearing(heading).tilt(MapData.TILT).build()))
                 // The line behind grows five times a second, that is smooth enough and cheap.
                 if (now - drawn > 200_000_000L) { drawn = now; shown = at; loaded.getSourceAs<GeoJsonSource>("own-flown")?.setGeoJson(MapData.lines(flight.flown(at))) }
-            }
+            }.onFailure { android.util.Log.w("LH2GPX", "Flug", it) }
             before = now
         } } finally { view.removeOnDidFinishRenderingFrameListener(watch) }
     }

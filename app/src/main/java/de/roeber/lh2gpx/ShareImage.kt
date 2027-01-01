@@ -60,8 +60,8 @@ object ShareImage {
                     // The map may show a little more than asked for; the own line follows the picture.
                     val a = shot.pixelForLatLng(LatLng(lat(top), Math.toDegrees(left)))
                     val b = shot.pixelForLatLng(LatLng(lat(top - pixel * MAP), Math.toDegrees(left + pixel * WIDTH)))
-                    val scale = shot.bitmap.width / (WIDTH / 2f)
-                    val src = Rect((a.x * scale).roundToInt(), (a.y * scale).roundToInt(), (b.x * scale).roundToInt(), (b.y * scale).roundToInt())
+                    // These places already count in pixels of the picture.
+                    val src = Rect(a.x.roundToInt(), a.y.roundToInt(), b.x.roundToInt(), b.y.roundToInt())
                     val out = Bitmap.createBitmap(WIDTH, MAP, Bitmap.Config.ARGB_8888)
                     Canvas(out).apply { drawColor(0xFFE8EEE9.toInt()); drawBitmap(shot.bitmap, src, Rect(0, 0, WIDTH, MAP), Paint(Paint.FILTER_BITMAP_FLAG)) }
                     if (go.isActive) go.resume(out)
