@@ -83,6 +83,15 @@ jobs:
           tail -40 emulator.log; adb devices; exit 1
       - name: Record, pause, kill, continue, look at every page
         run: python3 scripts/emulator-check.py app/build/outputs/apk/release/app-release.apk pictures
+      - name: TRIAL
+        run: |
+          python3 scripts/trial.py a x n r o t nro
+          adb emu kill || true; sleep 8
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu lavapipe -memory 4096 > emulator2.log 2>&1 &
+          for i in $(seq 80); do [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 3; done
+          sleep 15; adb root; sleep 3
+          python3 scripts/trial.py b x nro
       - if: always()
         uses: actions/upload-artifact@v4
         with:
