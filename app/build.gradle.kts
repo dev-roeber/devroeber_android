@@ -11,7 +11,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 0) + 100
-        versionName = "1.3.0"
+        versionName = "1.3.1"
     }
     buildFeatures { compose = true; buildConfig = true }
     // Without a fixed key every build is signed differently and Android refuses the update.
