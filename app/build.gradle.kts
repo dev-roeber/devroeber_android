@@ -23,6 +23,19 @@ android {
         keyAlias = "lh2gpx"
         keyPassword = System.getenv("LH2GPX_KEYSTORE_PASSWORD")
     }
+    // Optimised build: starts faster and is much smaller. Same key as before, so it updates an installed app.
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+    defaultConfig {
+        // Phones use ARM; x86_64 is only for the emulator in the automatic check.
+        ndk { abiFilters += if (System.getenv("EMULATOR") == null) listOf("arm64-v8a", "armeabi-v7a") else listOf("x86_64") }
+    }
     testOptions { unitTests.isIncludeAndroidResources = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

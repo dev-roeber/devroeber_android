@@ -152,16 +152,7 @@ open class Web(context: Context) {
         check(workspace() == owner)
         val token = checkNotNull(store.getString("key", null))
         var count = 0
-        // After every pause one number stays unused, so the server draws no line across it.
-        val batches = buildList {
-            var from = 0
-            while (from < fixes.size) {
-                var to = from + 1
-                while (to < fixes.size && to - from < 1000 && fixes[to].part == fixes[from].part) to++
-                add(from + fixes[from].part to fixes.subList(from, to))
-                from = to
-            }
-        }
+        val batches = uploadBatches(fixes)
         val journalKey = "upload:" + workspace() + ":" + UUID.fromString(id)
         val journal = store.getString(journalKey, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
         var resume = journal?.optInt("next", 0) ?: 0
@@ -593,3 +584,14 @@ data class SyncLiveProgress(
 )
 
 class WebError(val status: Int, val retryAfterSeconds: Int? = null) : Exception("HTTP $status")
+
+/** First sequence number and points of every package. After a pause one number stays unused, so the server draws no line across it. */
+fun uploadBatches(fixes: List<Fix>): List<Pair<Int, List<Fix>>> = buildList {
+    var from = 0
+    while (from < fixes.size) {
+        var to = from + 1
+        while (to < fixes.size && to - from < 1000 && fixes[to].part == fixes[from].part) to++
+        add(from + fixes[from].part to fixes.subList(from, to))
+        from = to
+    }
+}

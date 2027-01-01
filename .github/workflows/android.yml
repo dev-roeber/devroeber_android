@@ -27,18 +27,59 @@ jobs:
           fi
       - env:
           LH2GPX_KEYSTORE_PASSWORD: ${{ secrets.LH2GPX_KEYSTORE_PASSWORD }}
-        run: ./gradlew testDebugUnitTest assembleDebug lintDebug --stacktrace
-      - name: Verify and package debug APK
+        run: ./gradlew testDebugUnitTest assembleRelease lintRelease --stacktrace
+      - name: Verify and package the optimised APK
         run: |
-          cd app/build/outputs/apk/debug
-          mv app-debug.apk LH2GPX-debug.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose LH2GPX-debug.apk
-          sha256sum LH2GPX-debug.apk > SHA256SUMS
+          cd app/build/outputs/apk/release
+          mv app-release.apk LH2GPX.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose LH2GPX.apk
+          sha256sum LH2GPX.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: LH2GPX-debug
+          name: LH2GPX
           path: |
-            app/build/outputs/apk/debug/LH2GPX-debug.apk
-            app/build/outputs/apk/debug/SHA256SUMS
+            app/build/outputs/apk/release/LH2GPX.apk
+            app/build/outputs/apk/release/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
+
+  emulator:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - env:
+          EMULATOR: '1'
+        run: ./gradlew assembleRelease
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Start the emulator
+        run: |
+          TOOLS="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$TOOLS/sdkmanager" --install emulator platform-tools "system-images;android-34;google_apis;x86_64" > /dev/null
+          echo no | "$TOOLS/avdmanager" create avd -n phone -k "system-images;android-34;google_apis;x86_64" -d pixel_6
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/platform-tools/adb" wait-for-device
+          timeout 400 bash -c 'until [ "$($ANDROID_HOME/platform-tools/adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+      - name: Record, pause, kill, continue, look at every page
+        run: python3 scripts/emulator-check.py app/build/outputs/apk/release/app-release.apk pictures
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator
+          path: |
+            pictures
+            emulator.log
+          retention-days: 14
