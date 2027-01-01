@@ -3,5 +3,6 @@
     <!-- Same ground as the app itself, so nothing flashes while it starts. -->
     <style name="Theme.LH2GPX" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/ground</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

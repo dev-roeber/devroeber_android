@@ -9,6 +9,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -147,9 +151,9 @@ object MapData {
             PropertyFactory.fillOpacity(0.16f), PropertyFactory.fillOutlineColor(tone("#B42318"))),
         line("others", "others", tone(color), 2.2f, 0.55f),
         // Translucent lines add up: the more often a way was taken, the brighter it glows.
-        line("heat-glow", "heat", tone("#DC2626"), 9f, 0.14f, 6f),
-        line("heat-warm", "heat", tone("#F59E0B"), 4f, 0.22f, 2f),
-        line("heat-core", "heat", tone("#FDE68A"), 1.5f, 0.3f),
+        line("heat-glow", "heat", tone("#DC2626"), 10f, 0.2f, 6f),
+        line("heat-warm", "heat", tone("#F59E0B"), 4.5f, 0.38f, 2f),
+        line("heat-core", "heat", tone("#FDE68A"), 1.8f, 0.5f),
         line("track-edge", "track", tone("#FFFFFF"), 7f),
         line("track", "track", own, 4.5f),
         line("flown", "flown", tone(color), 6f),
@@ -251,7 +255,7 @@ fun TrackMap(
         runCatching { data.forEach { (name, json) -> loaded.getSourceAs<GeoJsonSource>("own-$name")?.setGeoJson(json) } }
     }
     LaunchedEffect(ready, marker, flight) {
-        if (flight == null) runCatching { ready?.getSourceAs<GeoJsonSource>("own-marker")?.setGeoJson(marker?.let { MapData.point(it.lat, it.lon) } ?: MapData.nothing) }
+        runCatching { ready?.getSourceAs<GeoJsonSource>("own-marker")?.setGeoJson(marker?.takeIf { flight == null }?.let { MapData.point(it.lat, it.lon) } ?: MapData.nothing) }
     }
     LaunchedEffect(ready, flight) {
         val loaded = ready ?: return@LaunchedEffect
@@ -263,21 +267,26 @@ fun TrackMap(
         var before = 0L
         var shown = -1.0
         var drawn = 0L
-        while (true) withFrameNanos { now ->
+        // The next step waits for the picture of the last one. Without this a slow phone only queues steps and the map stands still.
+        val painted = java.util.concurrent.atomic.AtomicBoolean(true)
+        val watch = MapView.OnDidFinishRenderingFrameListener { _, _, _ -> painted.set(true) }
+        view.addOnDidFinishRenderingFrameListener(watch)
+        try { while (true) withFrameNanos { now ->
+            if (!painted.get() && now - before < 400_000_000L) return@withFrameNanos
             val at = flightAt()
             val target = flight.heading(at) ?: heading
             val moved = at != shown || kotlin.math.abs((target - heading + 540) % 360 - 180) > 0.2
             if (moved) runCatching {
+                painted.set(false)
                 val spot = flight.at(at)
                 heading = Flight.turn(heading, target, if (before == 0L) 1.0 else 1 - kotlin.math.exp(-(now - before) / 0.5e9))
                 m.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(LatLng(spot.lat, spot.lon))
                     .zoom(Flight.zoom(flight.camera, spot.lat, tall)).bearing(heading).tilt(MapData.TILT).build()))
-                loaded.getSourceAs<GeoJsonSource>("own-marker")?.setGeoJson(MapData.point(spot.lat, spot.lon))
-                // The line behind grows ten times a second, that is smooth enough and cheap.
-                if (now - drawn > 100_000_000L) { drawn = now; shown = at; loaded.getSourceAs<GeoJsonSource>("own-flown")?.setGeoJson(MapData.lines(flight.flown(at))) }
+                // The line behind grows five times a second, that is smooth enough and cheap.
+                if (now - drawn > 200_000_000L) { drawn = now; shown = at; loaded.getSourceAs<GeoJsonSource>("own-flown")?.setGeoJson(MapData.lines(flight.flown(at))) }
             }
             before = now
-        }
+        } } finally { view.removeOnDidFinishRenderingFrameListener(watch) }
     }
     val present = content.fixes.isNotEmpty() || content.others.isNotEmpty()
     val density = context.resources.displayMetrics.density
@@ -332,5 +341,9 @@ fun TrackMap(
         val here = LatLng(last.lat, last.lon)
         if (!m.projection.visibleRegion.latLngBounds.contains(here)) m.easeCamera(CameraUpdateFactory.newLatLng(here), 600)
     }
-    AndroidView(factory = { view }, modifier = modifier)
+    Box(modifier, contentAlignment = Alignment.Center) {
+        AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+        // In flight the camera always looks at the place itself.
+        if (flight != null) Box(Modifier.size(22.dp).background(androidx.compose.ui.graphics.Color.White, CircleShape).padding(3.dp).background(androidx.compose.ui.graphics.Color(0xFFD2491A), CircleShape))
+    }
 }

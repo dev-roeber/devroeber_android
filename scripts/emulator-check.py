@@ -73,7 +73,7 @@ def walk(n):
     for _ in range(n):
         step += 1
         lat += 0.0003
-        adb("emu", "geo", "fix", f"{8.0 + step * 0.0002:.5f}", f"{lat:.5f}", str(10 + step % 9))
+        adb("emu", "geo", "fix", f"{8.0 + step * 0.0002:.5f}", f"{lat:.5f}", str(40 + step * 3 % 80))
         time.sleep(1)
 
 
