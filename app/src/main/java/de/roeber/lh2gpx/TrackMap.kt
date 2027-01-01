@@ -6,6 +6,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.view.Gravity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -51,7 +53,7 @@ object MapData {
     private const val FREE = "https://tiles.openfreemap.org/styles/"
     private const val OSM = "© OpenStreetMap"
     const val TILT = 60.0
-    val LAYERS = listOf("zones", "others", "heat", "track", "photos", "ends")
+    val LAYERS = listOf("zones", "others", "heat", "track", "flown", "photos", "ends", "marker", "me")
 
     private fun raster(url: String, max: Int, credit: String) = JSONObject().put("version", 8)
         .put("sources", JSONObject().put("ground", JSONObject().put("type", "raster").put("tiles", JSONArray().put(url))
@@ -64,6 +66,10 @@ object MapData {
         MapStyle.SATELLITE -> Style.Builder().fromJson(raster("https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg", 13,
             "EOxCloudless by EOX (Copernicus Sentinel)"))
     }
+
+    fun point(lat: Double, lon: Double) = feature("Point", place(lat, lon)).toString()
+    fun lines(parts: List<List<Fix>>) = collect(parts.map { line(simplify(it, 5.0, 300)) })
+    val nothing = collect(emptyList())
 
     private fun place(lat: Double, lon: Double) = JSONArray().put(lon).put(lat)
     private fun feature(type: String, coordinates: JSONArray, vararg values: Pair<String, Any>) = JSONObject().put("type", "Feature")
@@ -146,8 +152,14 @@ object MapData {
         line("heat-core", "heat", tone("#FDE68A"), 1.5f, 0.3f),
         line("track-edge", "track", tone("#FFFFFF"), 7f),
         line("track", "track", own, 4.5f),
+        line("flown", "flown", tone(color), 6f),
         CircleLayer("own-ends", "own-ends").withProperties(PropertyFactory.circleColor(own), PropertyFactory.circleRadius(7f),
-            PropertyFactory.circleStrokeWidth(2.5f), PropertyFactory.circleStrokeColor(tone("#FFFFFF")))
+            PropertyFactory.circleStrokeWidth(2.5f), PropertyFactory.circleStrokeColor(tone("#FFFFFF"))),
+        CircleLayer("own-marker", "own-marker").withProperties(PropertyFactory.circleColor(tone("#D2491A")), PropertyFactory.circleRadius(8f),
+            PropertyFactory.circleStrokeWidth(3f), PropertyFactory.circleStrokeColor(tone("#FFFFFF"))),
+        CircleLayer("own-me-glow", "own-me").withProperties(PropertyFactory.circleColor(tone("#2563EB")), PropertyFactory.circleRadius(20f), PropertyFactory.circleOpacity(0.18f)),
+        CircleLayer("own-me", "own-me").withProperties(PropertyFactory.circleColor(tone("#2563EB")), PropertyFactory.circleRadius(7.5f),
+            PropertyFactory.circleStrokeWidth(3f), PropertyFactory.circleStrokeColor(tone("#FFFFFF")))
     )
 
     /** Shaded relief below the buildings of the street map. */
@@ -182,6 +194,15 @@ fun TrackMap(
     tilted: Boolean = false,
     follow: Boolean = false,
     centerTrigger: Int = 0,
+    /** What lies over the map at its edges. The way is framed in the free part. */
+    edges: PaddingValues = PaddingValues(0.dp),
+    /** The own place. A new object moves the map there. */
+    me: Fix? = null,
+    /** A single place on the way, for example the one under the finger in a chart. */
+    marker: Flight.Spot? = null,
+    /** While this is set the camera flies along the way, always at [flightAt] metres. */
+    flight: Flight? = null,
+    flightAt: () -> Double = { 0.0 },
     onPhoto: (WebPhoto) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -193,7 +214,7 @@ fun TrackMap(
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var ready by remember { mutableStateOf<Style?>(null) }
     var failed by remember { mutableStateOf(false) }
-    val touched = remember { longArrayOf(0L) }
+    val touched = remember { longArrayOf(0L, 0L) }
     val photos by rememberUpdatedState(content.photos)
     val open by rememberUpdatedState(onPhoto)
 
@@ -229,24 +250,85 @@ fun TrackMap(
         // A change of the ground map in the meantime makes this style useless; the next one gets the data again.
         runCatching { data.forEach { (name, json) -> loaded.getSourceAs<GeoJsonSource>("own-$name")?.setGeoJson(json) } }
     }
-    val present = content.fixes.isNotEmpty() || content.others.isNotEmpty()
-    LaunchedEffect(map, trackKey, centerTrigger, present) {
+    LaunchedEffect(ready, marker, flight) {
+        if (flight == null) runCatching { ready?.getSourceAs<GeoJsonSource>("own-marker")?.setGeoJson(marker?.let { MapData.point(it.lat, it.lon) } ?: MapData.nothing) }
+    }
+    LaunchedEffect(ready, flight) {
+        val loaded = ready ?: return@LaunchedEffect
         val m = map ?: return@LaunchedEffect
-        val box = withContext(Dispatchers.Default) { MapData.bounds(content.fixes.ifEmpty { content.others.flatten() }) } ?: return@LaunchedEffect
-        val edge = (36 * context.resources.displayMetrics.density).toInt()
-        view.post {
-            // Measured from above: a tilted map would answer with a view that is too close.
-            val around = m.getCameraForLatLngBounds(box, intArrayOf(edge, edge, edge, edge), 0.0, 0.0) ?: return@post
-            m.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(around).zoom(minOf(around.zoom, 16.0)).tilt(if (tilted) MapData.TILT else 0.0).build()))
+        runCatching { listOf("own-track", "own-track-edge").forEach { loaded.getLayer(it)?.setProperties(PropertyFactory.lineOpacity(if (flight == null) 1f else 0.35f)) } }
+        if (flight == null) { runCatching { loaded.getSourceAs<GeoJsonSource>("own-flown")?.setGeoJson(MapData.nothing) }; return@LaunchedEffect }
+        val tall = view.height / context.resources.displayMetrics.density.toDouble()
+        var heading = flight.heading(flightAt()) ?: 0.0
+        var before = 0L
+        var shown = -1.0
+        var drawn = 0L
+        while (true) withFrameNanos { now ->
+            val at = flightAt()
+            val target = flight.heading(at) ?: heading
+            val moved = at != shown || kotlin.math.abs((target - heading + 540) % 360 - 180) > 0.2
+            if (moved) runCatching {
+                val spot = flight.at(at)
+                heading = Flight.turn(heading, target, if (before == 0L) 1.0 else 1 - kotlin.math.exp(-(now - before) / 0.5e9))
+                m.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(LatLng(spot.lat, spot.lon))
+                    .zoom(Flight.zoom(flight.camera, spot.lat, tall)).bearing(heading).tilt(MapData.TILT).build()))
+                loaded.getSourceAs<GeoJsonSource>("own-marker")?.setGeoJson(MapData.point(spot.lat, spot.lon))
+                // The line behind grows ten times a second, that is smooth enough and cheap.
+                if (now - drawn > 100_000_000L) { drawn = now; shown = at; loaded.getSourceAs<GeoJsonSource>("own-flown")?.setGeoJson(MapData.lines(flight.flown(at))) }
+            }
+            before = now
         }
     }
+    val present = content.fixes.isNotEmpty() || content.others.isNotEmpty()
+    val density = context.resources.displayMetrics.density
+    fun px(size: androidx.compose.ui.unit.Dp) = (size.value * density).toInt()
+    val around = intArrayOf(px(edges.calculateLeftPadding(LayoutDirection.Ltr)), px(edges.calculateTopPadding()), px(edges.calculateRightPadding(LayoutDirection.Ltr)), px(edges.calculateBottomPadding()))
+    LaunchedEffect(map, edges) {
+        val own = px(8.dp)
+        map?.uiSettings?.apply {
+            setCompassMargins(around[0] + own, around[1] + own, own, own)
+            setAttributionMargins(own, own, around[2] + own, around[3] + own)
+        }
+    }
+    val framed = remember { arrayOf<Any?>(null) }
+    LaunchedEffect(map, trackKey, centerTrigger, present, flight == null, edges) {
+        val m = map ?: return@LaunchedEffect
+        if (flight != null) return@LaunchedEffect
+        // Only the space has changed: somebody who moved the map keeps the view.
+        val now = listOf(map, trackKey, centerTrigger, present, flight == null)
+        if (framed[0] == now && touched[0] > touched[1]) return@LaunchedEffect
+        val box = withContext(Dispatchers.Default) { MapData.bounds(content.fixes.ifEmpty { content.others.flatten() }) } ?: return@LaunchedEffect
+        val again = framed[0] == now
+        framed[0] = now
+        touched[1] = System.currentTimeMillis()
+        val edge = px(36.dp)
+        view.post {
+            val free = IntArray(4) { around[it] + edge }
+            if (view.width <= free[0] + free[2] || view.height <= free[1] + free[3]) return@post
+            runCatching {
+                // Measured from above: a tilted map would answer with a view that is too close.
+                val found = m.getCameraForLatLngBounds(box, free, 0.0, 0.0) ?: return@post
+                val next = CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(found).zoom(minOf(found.zoom, 16.0)).tilt(if (tilted) MapData.TILT else 0.0).build())
+                if (again) m.easeCamera(next, 350) else m.moveCamera(next)
+            }
+        }
+    }
+    LaunchedEffect(ready, me) {
+        runCatching { ready?.getSourceAs<GeoJsonSource>("own-me")?.setGeoJson(me?.let { MapData.point(it.lat, it.lon) } ?: MapData.nothing) }
+    }
+    LaunchedEffect(map, me) {
+        val m = map ?: return@LaunchedEffect
+        if (me == null) return@LaunchedEffect
+        touched[0] = System.currentTimeMillis()
+        m.easeCamera(CameraUpdateFactory.newLatLngZoom(LatLng(me.lat, me.lon), maxOf(m.cameraPosition.zoom, 15.0)), 700)
+    }
     LaunchedEffect(map, tilted) {
-        map?.easeCamera(CameraUpdateFactory.tiltTo(if (tilted) MapData.TILT else 0.0), 500)
+        if (flight == null) map?.easeCamera(CameraUpdateFactory.tiltTo(if (tilted) MapData.TILT else 0.0), 500)
     }
     val last = content.fixes.lastOrNull()
-    LaunchedEffect(last, follow) {
+    LaunchedEffect(last, follow, centerTrigger) {
         val m = map ?: return@LaunchedEffect
-        if (!follow || last == null || System.currentTimeMillis() - touched[0] < 15_000) return@LaunchedEffect
+        if (!follow || flight != null || last == null || System.currentTimeMillis() - touched[0] < 15_000) return@LaunchedEffect
         val here = LatLng(last.lat, last.lon)
         if (!m.projection.visibleRegion.latLngBounds.contains(here)) m.easeCamera(CameraUpdateFactory.newLatLng(here), 600)
     }

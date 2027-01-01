@@ -2,14 +2,14 @@ package de.roeber.lh2gpx
 
 import kotlin.math.*
 
-enum class Profile(val title: String, val seconds: Int, val metres: Float, val liveSeconds: Int) {
-    ECO("Energiesparend", 30, 25f, 45),
-    NORMAL("Alltag", 10, 10f, 15),
-    LIVE("Sport", 5, 0f, 5),
-    WALKING("Spaziergang", 3, 3f, 5),
-    VEHICLE("Fahrzeug", 2, 5f, 3),
-    PRECISION("Präzision", 1, 0f, 3),
-    INDIVIDUAL("Individuell", 10, 0f, 15)
+enum class Profile(val title: String, val seconds: Int, val metres: Float, val liveSeconds: Int, val text: String) {
+    ECO("Energiesparend", 30, 25f, 45, "Alle 30 s. Für ganze Tage."),
+    NORMAL("Alltag", 10, 10f, 15, "Alle 10 s. Passt fast immer."),
+    LIVE("Sport", 5, 0f, 5, "Alle 5 s, sehr genau. Für Laufen und Rad."),
+    WALKING("Spaziergang", 3, 3f, 5, "Alle 3 s. Zeigt auch kleine Wege."),
+    VEHICLE("Fahrzeug", 2, 5f, 3, "Alle 2 s. Für Auto und Bahn."),
+    PRECISION("Präzision", 1, 0f, 3, "Jede Sekunde. Braucht am meisten Akku."),
+    INDIVIDUAL("Individuell", 10, 0f, 15, "Abstand selbst wählen.")
 }
 
 data class Fix(
@@ -228,6 +228,11 @@ fun formatDuration(seconds: Long): String {
     val hrs = mins / 60L
     val remMin = mins % 60L
     return if (remMin > 0L && hrs < 100) "$hrs Std. $remMin Min." else "$hrs Std."
+}
+
+/** 0:07, 12:45 or 1:02:03, for a clock that runs. */
+fun stopwatch(seconds: Long): String = seconds.coerceAtLeast(0).let { s ->
+    if (s < 3600) "%d:%02d".format(s / 60, s % 60) else "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60)
 }
 
 fun formatClock(ms: Long): String =

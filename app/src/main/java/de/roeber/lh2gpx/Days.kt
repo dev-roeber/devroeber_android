@@ -70,6 +70,19 @@ object DayBook {
                 .flatMap { info -> splitFixes(tracks.read(info.id, from - 1).takeWhile { it.time < until }) }.filter { it.size > 1 }
     }
 
+    /** Every way of a year, or the newest 60 for year 0: the account plus what only this phone has, thinned for drawing. */
+    fun ways(context: Context, year: Int, zone: ZoneId = ZoneId.systemDefault()): List<List<Fix>> {
+        fun start(y: Int) = LocalDate.of(y, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val known = account(context)
+        val tracks = Tracks.get(context, Web.workspace(context))
+        val own = local(context, known).filter { year == 0 || it.started < start(year + 1) && it.last >= start(year) }
+        val (web, mine) = if (year != 0) Web(context).overview(start(year), start(year + 1)) to own else {
+            val from = (known.map { it.first } + own.map { it.started }).sortedDescending().getOrElse(59) { Long.MIN_VALUE }
+            known.filter { it.first >= from }.let { if (it.isEmpty()) emptyList() else Web(context).newest(it) } to own.filter { it.started >= from }
+        }
+        return web + mine.flatMap { info -> splitFixes(tracks.read(info.id)).filter { it.size > 1 }.map { simplify(it, 6.0, 20) } }
+    }
+
     fun metres(days: List<DaySum>, from: LocalDate, to: LocalDate) =
         days.sumOf { if (it.day >= from.toString() && it.day <= to.toString()) it.metres else 0.0 }
 
@@ -89,6 +102,39 @@ object DayBook {
 data class Split(val metres: Double, val seconds: Double, val climb: Double)
 
 /** Splits with the time in motion. A rest below 100 m is left out. */
+/** Counts full kilometres, or miles, while a recording runs. Time counts from 0.5 m/s, like [splits]. */
+class Laps(val length: Double) {
+    var count = 0; private set
+    /** Seconds in motion of the last full one. */
+    var last: Long? = null; private set
+    private var metres = 0.0
+    private var seconds = 0.0
+    val share: Double get() = metres / length
+
+    /** True when this step completed one. */
+    fun add(way: Double, time: Double): Boolean {
+        if (way <= 0 || time <= 0 || way / time < 0.5) return false
+        var left = way
+        var full = false
+        while (metres + left >= length) {
+            val part = length - metres
+            last = (seconds + time * part / way).toLong()
+            count++; full = true
+            left -= part; metres = 0.0; seconds = 0.0
+        }
+        metres += left
+        seconds += time * left / way
+        return full
+    }
+
+    companion object {
+        val unit: Double get() = if (Units.miles.value) 1609.344 else 1000.0
+        fun of(fixes: List<Fix>, length: Double = unit) = Laps(length).also { laps ->
+            for (i in 1 until fixes.size) laps.add(fixes[i - 1].distance(fixes[i]), (fixes[i].time - fixes[i - 1].time) / 1000.0)
+        }
+    }
+}
+
 fun splits(fixes: List<Fix>, length: Double): List<Split> {
     val out = mutableListOf<Split>()
     var metres = 0.0

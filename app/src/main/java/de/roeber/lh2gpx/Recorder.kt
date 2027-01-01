@@ -20,6 +20,9 @@ import java.util.UUID
 /** The running recording. Survives the end of the process, so that it can be continued. */
 data class Session(val track: String, val owner: String, val profile: Profile, val seconds: Int, val started: Long, val auto: Boolean = false,
                    /** When the owner paused it, 0 while it runs. */ val paused: Long = 0, /** Milliseconds of earlier pauses. */ val rested: Long = 0) {
+    /** Seconds without the pauses. */
+    fun elapsed(now: Long): Long = ((if (paused > 0) paused else now) - started - rested).coerceAtLeast(0) / 1000
+
     companion object {
         private fun prefs(context: Context) = context.getSharedPreferences("session", Context.MODE_PRIVATE)
 
@@ -47,6 +50,8 @@ class Recorder : Service(), LocationListener {
         val message = MutableStateFlow("Bereit zur Aufnahme")
         val liveStatus = MutableStateFlow("")
         val version = MutableStateFlow(0)
+        /** The recording that runs or rests at the moment, for the clock on the screen. */
+        val running = MutableStateFlow<Session?>(null)
 
         private const val CHANNEL = "tracking"
         private const val ALERTS = "alerts"
@@ -54,6 +59,8 @@ class Recorder : Service(), LocationListener {
         private const val RUNNING_ID = 1
         private const val ALERT_ID = 2
         private const val OFFER_ID = 3
+        private const val LAP_ID = 4
+        private const val LAPS = "laps"
         private const val CHECK_MS = 60_000L
         /** Same limit as the iOS app. */
         const val RESUME_MS = 12 * 3_600_000L
@@ -136,6 +143,7 @@ class Recorder : Service(), LocationListener {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "GPS-Aufnahme", NotificationManager.IMPORTANCE_LOW))
             manager.createNotificationChannel(NotificationChannel(ALERTS, "Unterbrochene Aufnahme", NotificationManager.IMPORTANCE_HIGH))
+            manager.createNotificationChannel(NotificationChannel(LAPS, "Jeder Kilometer", NotificationManager.IMPORTANCE_DEFAULT))
             manager.createNotificationChannel(NotificationChannel(OFFERS, "Aufnahme vorschlagen", NotificationManager.IMPORTANCE_HIGH))
         }
 
@@ -174,6 +182,7 @@ class Recorder : Service(), LocationListener {
     private var db: Tracks? = null
     private lateinit var filter: FixFilter
     private var summary = Summary()
+    private var laps = Laps(1000.0)
     private var points = 0
     /** Number of pauses so far, see [Fix.part]. */
     private var part = 0
@@ -225,6 +234,7 @@ class Recorder : Service(), LocationListener {
         if (next == null) { stopSelf(); return START_NOT_STICKY }
         Session.save(this, next)
         active.value = true
+        running.value = next
         paused.value = next.paused > 0
         message.value = if (next.paused > 0) "Pausiert" else "Warte auf GPS …"
         getSystemService(NotificationManager::class.java)?.cancel(ALERT_ID)
@@ -250,6 +260,7 @@ class Recorder : Service(), LocationListener {
         db = tracks
         val earlier = runCatching { tracks.read(next.track) }.getOrDefault(emptyList())
         summary = Summary.of(earlier)
+        laps = Laps.of(earlier)
         points = earlier.size
         filter = FixFilter(next.seconds, next.profile.metres, earlier.lastOrNull())
         part = runCatching { tracks.gaps(next.track).count { it.paused } }.getOrDefault(0)
@@ -320,7 +331,7 @@ class Recorder : Service(), LocationListener {
         show(true)
     }
 
-    private fun change(next: Session) { session = next; Session.save(this, next) }
+    private fun change(next: Session) { session = next; running.value = next; Session.save(this, next) }
 
     private fun request() {
         if (session?.paused != 0L) return
@@ -432,6 +443,7 @@ class Recorder : Service(), LocationListener {
                 return
             }
             summary = probe
+            if (laps.add(step.metres, (fix.time - stored) / 1000.0) && Options(this).laps) lap(current)
             stored = fix.time
             cause = null
             points++
@@ -444,6 +456,14 @@ class Recorder : Service(), LocationListener {
         show(false)
     }
 
+    private fun lap(current: Session) {
+        val unit = if (laps.length > 1000) "mi" else "km"
+        notify(this, LAP_ID, NotificationCompat.Builder(this, LAPS).setSmallIcon(R.drawable.ic_stat_route)
+            .setContentTitle("${laps.count} $unit geschafft")
+            .setContentText("Letzter $unit ${stopwatch(laps.last ?: 0)} · ${stopwatch(current.elapsed(System.currentTimeMillis()))} unterwegs")
+            .setAutoCancel(true).setTimeoutAfter(60_000).setContentIntent(openApp(this)).build())
+    }
+
     private fun show(force: Boolean) {
         val current = session ?: return
         val now = SystemClock.elapsedRealtime()
@@ -451,7 +471,7 @@ class Recorder : Service(), LocationListener {
         lastNotified = now
         val text = buildString {
             if (current.paused > 0) append("Pausiert seit ${formatClock(current.paused)} · ")
-            if (points > 0) append(formatDistance(summary.metres)).append(" · ").append(points).append(" Punkte") else append(message.value)
+            if (points > 0) append(formatDistance(summary.metres)).append(" · ").append(laps.last?.let { "Letzter ${if (laps.length > 1000) "mi" else "km"} ${stopwatch(it)}" } ?: "$points Punkte") else append(message.value)
             liveStatus.value.takeIf { it.isNotEmpty() }?.let { append(" · ").append(it) }
         }
         notify(this, RUNNING_ID, notification(text, current))
@@ -468,6 +488,13 @@ class Recorder : Service(), LocationListener {
             .setContentIntent(openApp(this))
             .setWhen((current?.started ?: System.currentTimeMillis()) + (current?.rested ?: 0)).setUsesChronometer(!held).setShowWhen(!held)
             .setOngoing(true).setOnlyAlertOnce(true)
+            .setRequestPromotedOngoing(true).setShortCriticalText(if (held) "Pause" else formatDistance(summary.metres))
+            .apply {
+                // The bar fills up to the next full kilometre.
+                val share = (laps.share * 1000).toInt().coerceIn(0, 1000)
+                if (Build.VERSION.SDK_INT >= 36) setStyle(NotificationCompat.ProgressStyle().setProgressSegments(listOf(NotificationCompat.ProgressStyle.Segment(1000).setColor(0xFF1F7A45.toInt()))).setProgress(share))
+                else if (points > 1) setProgress(1000, share, false)
+            }
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(if (held) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause, if (held) "Weiter" else "Pause", toggle)
@@ -517,6 +544,7 @@ class Recorder : Service(), LocationListener {
 
     override fun onDestroy() {
         active.value = false
+        running.value = null
         paused.value = false
         liveStatus.value = ""
         manager.removeUpdates(this)

@@ -136,8 +136,8 @@ fun ShareList(items: List<Pair<String, Double>>) {
 
 /** Heights along the way. */
 @Composable
-fun HeightProfile(fixes: List<Fix>) {
-    val profile = remember(fixes) {
+fun HeightProfile(fixes: List<Fix>, onWay: (Double?) -> Unit = {}) {
+    val profile = computed(emptyList<Pair<Double, Double>>(), fixes) {
         var way = 0.0
         val all = fixes.mapIndexedNotNull { i, fix ->
             if (i > 0) way += fixes[i - 1].distance(fix)
@@ -149,19 +149,6 @@ fun HeightProfile(fixes: List<Fix>) {
     if (profile.size < 2 || profile.last().first <= 0) return
     val low = profile.minOf { it.second }
     val high = profile.maxOf { it.second }
-    val color = MaterialTheme.colorScheme.primary
-    Text("Tiefster Punkt ${low.toInt()} m, höchster Punkt ${high.toInt()} m", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Canvas(Modifier.fillMaxWidth().height(110.dp).semantics { contentDescription = "Höhenprofil von ${low.toInt()} bis ${high.toInt()} Meter" }) {
-        val span = maxOf(high - low, 10.0)
-        val line = Path()
-        profile.forEachIndexed { i, (way, height) ->
-            val x = (way / profile.last().first * size.width).toFloat()
-            val y = (size.height - 4 - (height - low) / span * (size.height - 8)).toFloat()
-            if (i == 0) line.moveTo(x, y) else line.lineTo(x, y)
-        }
-        val area = Path().apply { addPath(line); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
-        drawPath(area, color.copy(alpha = 0.18f))
-        drawPath(line, color, style = Stroke(2.dp.toPx()))
-        drawLine(color.copy(alpha = 0.3f), Offset(0f, size.height), Offset(size.width, size.height))
-    }
+    Text("Tiefster Punkt ${formatHeight(low)}, höchster Punkt ${formatHeight(high)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+    WayChart(profile, MaterialTheme.colorScheme.primary, filled = true, "Höhenprofil von ${low.toInt()} bis ${high.toInt()} Meter", { formatHeight(it) }, onWay = onWay)
 }

@@ -67,20 +67,41 @@ class ScreensTest {
         rule.waitForIdle()
     }
 
+    private fun back() {
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+    }
+
     private fun waitFor(text: String) = rule.waitUntil(10_000) { rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
 
     @Test fun everyTabShowsTheData() {
         waitFor("Aufnahmen automatisch sichern?")
         waitFor("Heute vor einem Jahr")
         picture("aufnahme")
+        rule.onNodeWithText("Profil: ", substring = true).performClick()
+        waitFor("Jede Sekunde. Braucht am meisten Akku.")
+        rule.onNodeWithText("Sport").performClick()
+        back()
         tab("Karte")
-        waitFor("Höhenprofil".let { "Tiefster Punkt" })
-        rule.onAllNodesWithText("Runde ums Meer", substring = true).onFirst().assertExists()
+        waitFor("Abfliegen")
         picture("karte")
-        rule.onNodeWithText("Alle Wege").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithText("Webkonto (1)").performClick()
-        waitFor("3 Punkte")
+        rule.onAllNodesWithText("Runde ums Meer", substring = true).onLast().performClick()
+        waitFor("Tiefster Punkt")
+        waitFor("Höhenrelief")
+        picture("karte-blatt")
+        rule.onNodeWithText("Abfliegen").performClick()
+        waitFor("Uhrzeit")
+        picture("karte-flug")
+        rule.onNodeWithText("Beenden").performClick()
+        rule.onNodeWithContentDescription("Ebenen").performClick()
+        waitFor("Je öfter du dort warst, desto heller.")
+        rule.onNodeWithText("Heatmap").assertExists()
+        back()
+        rule.onNodeWithContentDescription("Strecken auswählen").performClick()
+        waitFor("Name oder Datum")
+        rule.onNode(hasText("Alle Wege") and isSelectable()).performClick()
+        rule.onNodeWithText("Neueste 60").performClick()
+        waitFor("2 Wege")
         tab("Statistik")
         waitFor("Höchsttempo")
         waitFor("Aufnahme-Protokoll")
@@ -96,8 +117,14 @@ class ScreensTest {
         waitFor("Rastede")
         picture("statistik")
         tab("Konto")
-        waitFor("Takeout importieren")
-        waitFor("Akku-Automatik")
-        picture("konto")
+        for ((name, text) in listOf("Webkonto" to "Im Browser verwalten", "Aufnahme" to "Akku-Automatik", "Hintergrund-Check" to "Akku ohne Einschränkung", "Übertragung" to "Automatisch sichern",
+            "Privatsphäre" to "Datenschutzerklärung", "Mitteilungen" to "Heute vor einem Jahr", "Daten" to "Datei importieren", "Anzeige" to "System folgt", "Hilfe" to "Kurz erklärt")) {
+            waitFor("Hilfe")
+            if (name == "Webkonto") picture("konto")
+            rule.onNode(hasText(name) and hasClickAction() and !isSelectable()).performClick()
+            waitFor(text)
+            picture("konto-$name")
+            back()
+        }
     }
 }

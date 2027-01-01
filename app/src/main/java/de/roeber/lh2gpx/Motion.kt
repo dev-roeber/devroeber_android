@@ -30,6 +30,10 @@ class Options(context: Context) {
     var month: Boolean
         get() = prefs.getBoolean("notice_month", true)
         set(value) = prefs.edit().putBoolean("notice_month", value).apply()
+    /** A short notice after every full kilometre of a recording. */
+    var laps: Boolean
+        get() = prefs.getBoolean("laps", false)
+        set(value) = prefs.edit().putBoolean("laps", value).apply()
     /** After a recording was ended by hand the app stays quiet for a while. */
     var asked: Long
         get() = prefs.getLong("asked", 0L)
