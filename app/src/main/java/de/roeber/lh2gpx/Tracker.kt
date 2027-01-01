@@ -22,12 +22,14 @@ data class Fix(
     val sequence: Int? = null,
     val speed: Float? = null,
     /** Steps since the point before, null when nothing counted them. */
-    val steps: Int? = null
+    val steps: Int? = null,
+    /** Counts the pauses before this point. Nothing connects the points around a pause. */
+    val part: Int = 0
 ) {
     val valid: Boolean
         get() = lat in -90.0..90.0 && lon in -180.0..180.0 && accuracy in 0f..100f
 
-    fun connectedTo(other: Fix): Boolean = other.time >= time && other.time - time <= 300000L &&
+    fun connectedTo(other: Fix): Boolean = part == other.part && other.time >= time && other.time - time <= 300000L &&
         (segment == null && other.segment == null || segment != null && segment == other.segment && sequence != null && other.sequence == sequence + 1)
 
     fun distance(other: Fix): Double = if (connectedTo(other)) haversineMetres(lat, lon, other.lat, other.lon) else 0.0
@@ -176,7 +178,7 @@ data class SyncSnapshot(
     val webTracks: List<WebTrack>
 )
 
-data class WebTrack(val id: String, val first: Long, val last: Long, val points: Int)
+data class WebTrack(val id: String, val first: Long, val last: Long, val points: Int, val name: String? = null, val client: String? = null)
 
 const val ORIGIN = "https://lh2gpx.devroeber.de"
 fun pairingCode(raw: String): String? {

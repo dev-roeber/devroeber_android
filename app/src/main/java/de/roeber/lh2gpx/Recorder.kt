@@ -18,7 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.UUID
 
 /** The running recording. Survives the end of the process, so that it can be continued. */
-data class Session(val track: String, val owner: String, val profile: Profile, val seconds: Int, val started: Long, val auto: Boolean = false) {
+data class Session(val track: String, val owner: String, val profile: Profile, val seconds: Int, val started: Long, val auto: Boolean = false,
+                   /** When the owner paused it, 0 while it runs. */ val paused: Long = 0, /** Milliseconds of earlier pauses. */ val rested: Long = 0) {
     companion object {
         private fun prefs(context: Context) = context.getSharedPreferences("session", Context.MODE_PRIVATE)
 
@@ -26,13 +27,14 @@ data class Session(val track: String, val owner: String, val profile: Profile, v
             val track = getString("track", null) ?: return null
             Session(track, getString("owner", null) ?: return null,
                 Profile.entries.firstOrNull { it.name == getString("profile", null) } ?: Profile.NORMAL,
-                getInt("seconds", 10), getLong("started", 0L), getBoolean("auto", false))
+                getInt("seconds", 10), getLong("started", 0L), getBoolean("auto", false), getLong("paused", 0L), getLong("rested", 0L))
         }
 
         fun save(context: Context, session: Session) = prefs(context).edit()
             .putString("track", session.track).putString("owner", session.owner)
             .putString("profile", session.profile.name).putInt("seconds", session.seconds)
-            .putLong("started", session.started).putBoolean("auto", session.auto).commit()
+            .putLong("started", session.started).putBoolean("auto", session.auto)
+            .putLong("paused", session.paused).putLong("rested", session.rested).commit()
 
         fun clear(context: Context) = prefs(context).edit().clear().commit()
     }
@@ -41,6 +43,7 @@ data class Session(val track: String, val owner: String, val profile: Profile, v
 class Recorder : Service(), LocationListener {
     companion object {
         val active = MutableStateFlow(false)
+        val paused = MutableStateFlow(false)
         val message = MutableStateFlow("Bereit zur Aufnahme")
         val liveStatus = MutableStateFlow("")
         val version = MutableStateFlow(0)
@@ -96,6 +99,10 @@ class Recorder : Service(), LocationListener {
             if (active.value) context.startService(Intent(context, Recorder::class.java).setAction("stop"))
         }
 
+        fun pause(context: Context, on: Boolean) {
+            if (active.value) context.startService(Intent(context, Recorder::class.java).setAction(if (on) "pause" else "continue"))
+        }
+
         /** Tells a running recording that live sending was switched on or off. */
         fun liveChanged(context: Context) {
             if (active.value) context.startService(Intent(context, Recorder::class.java).setAction("live"))
@@ -106,9 +113,9 @@ class Recorder : Service(), LocationListener {
             val waiting = Session.load(context)
             if (active.value || waiting == null) return
             val tracks = Tracks.get(context, waiting.owner)
-            val last = runCatching { tracks.latest(waiting.track)?.time }.getOrNull() ?: waiting.started
+            val last = waiting.paused.takeIf { it > 0 } ?: runCatching { tracks.latest(waiting.track)?.time }.getOrNull() ?: waiting.started
             if (System.currentTimeMillis() - last > RESUME_MS) { // forgotten rather than interrupted
-                runCatching { tracks.gap(waiting.track, Gap(last, 0L, exitCause(context, last))); tracks.finish(waiting.track) }
+                runCatching { if (waiting.paused == 0L) tracks.gap(waiting.track, Gap(last, 0L, exitCause(context, last))); tracks.finish(waiting.track) }
                 Session.clear(context)
                 Background.recordingEnded(context)
                 return
@@ -168,6 +175,8 @@ class Recorder : Service(), LocationListener {
     private lateinit var filter: FixFilter
     private var summary = Summary()
     private var points = 0
+    /** Number of pauses so far, see [Fix.part]. */
+    private var part = 0
     private val unsaved = ArrayDeque<Fix>()
     private val rest = Rest()
     private lateinit var sensors: MotionSensors
@@ -192,10 +201,12 @@ class Recorder : Service(), LocationListener {
         when (intent?.action) {
             "stop" -> { finish("Aufnahme beendet", byHand = true); return START_NOT_STICKY }
             "live" -> { handler.post { applyLive() }; return START_STICKY }
+            "pause" -> { handler.post { hold(true) }; return START_STICKY }
+            "continue" -> { handler.post { hold(false) }; return START_STICKY }
         }
         // Android expects the notification right after every start, even when nothing else is possible.
         val waiting = Session.load(this)
-        if (!foreground(notification("Warte auf GPS …", waiting?.started ?: System.currentTimeMillis()))) {
+        if (!foreground(notification("Warte auf GPS …", waiting))) {
             if (waiting != null) interrupted(this) else message.value = "Aufnahme konnte nicht starten. Standortfreigabe prüfen."
             stopSelf()
             return START_NOT_STICKY
@@ -214,15 +225,16 @@ class Recorder : Service(), LocationListener {
         if (next == null) { stopSelf(); return START_NOT_STICKY }
         Session.save(this, next)
         active.value = true
-        message.value = "Warte auf GPS …"
+        paused.value = next.paused > 0
+        message.value = if (next.paused > 0) "Pausiert" else "Warte auf GPS …"
         getSystemService(NotificationManager::class.java)?.cancel(ALERT_ID)
         withdrawOffer(this)
         // The processor may otherwise sleep between a measurement and its storage or sending.
         wakeLock = getSystemService(PowerManager::class.java)
             ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lh2gpx:recording")
-            ?.apply { setReferenceCounted(false); acquire() }
+            ?.apply { setReferenceCounted(false); if (next.paused == 0L) acquire() }
         Background.watch(this)
-        handler.post { begin(next) }
+        handler.post { begin(next); Widgets.refresh(this) }
         return START_STICKY
     }
 
@@ -240,6 +252,7 @@ class Recorder : Service(), LocationListener {
         summary = Summary.of(earlier)
         points = earlier.size
         filter = FixFilter(next.seconds, next.profile.metres, earlier.lastOrNull())
+        part = runCatching { tracks.gaps(next.track).count { it.paused } }.getOrDefault(0)
         runCatching { tracks.finishAll(except = next.track) }
         lastSignal = SystemClock.elapsedRealtime()
         rest.wake(lastSignal)
@@ -273,8 +286,44 @@ class Recorder : Service(), LocationListener {
         pace()
     }
 
+    /** The owner takes a break: no positions, no time, no distance, and next to no battery. */
+    private fun hold(on: Boolean) {
+        val current = session ?: return
+        val tracks = db ?: return
+        val now = System.currentTimeMillis()
+        if (on == current.paused > 0) return
+        if (on) {
+            store()
+            manager.removeUpdates(this)
+            sensors.stop()
+            part++
+            runCatching { tracks.gap(current.track, Gap(now, 0L, Gap.PAUSED)) }
+            change(current.copy(paused = now))
+            message.value = "Pausiert"
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } else {
+            runCatching { tracks.gap(current.track, Gap(current.paused, now, Gap.PAUSED)) }
+            change(current.copy(paused = 0, rested = current.rested + (now - current.paused).coerceAtLeast(0)))
+            message.value = "Warte auf GPS …"
+            wakeLock?.acquire()
+            lastSignal = SystemClock.elapsedRealtime()
+            rest.wake(lastSignal)
+            filter.last = null
+            stored = now // the pause itself is no gap
+            cause = null
+            sensors.countSteps(Options(this).transport)
+            request()
+        }
+        paused.value = on
+        version.value++
+        Widgets.refresh(this)
+        show(true)
+    }
+
+    private fun change(next: Session) { session = next; Session.save(this, next) }
+
     private fun request() {
-        if (session == null) return
+        if (session?.paused != 0L) return
         val seconds = interval()
         filter.interval = seconds
         try {
@@ -300,6 +349,11 @@ class Recorder : Service(), LocationListener {
         override fun run() {
             val current = session ?: return
             val now = SystemClock.elapsedRealtime()
+            if (current.paused > 0) {
+                if (System.currentTimeMillis() - current.paused > RESUME_MS) finish("Nach 12 Stunden Pause beendet")
+                else handler.postDelayed(this, CHECK_MS * 5)
+                return
+            }
             val silent = now - lastSignal
             if (silent > maxOf(90_000L, interval() * 4000L)) {
                 rest.silent(now)
@@ -335,7 +389,7 @@ class Recorder : Service(), LocationListener {
     }
 
     override fun onLocationChanged(location: Location) {
-        if (session == null || !location.hasAccuracy()) return
+        if (session?.paused != 0L || !location.hasAccuracy()) return
         lastSignal = SystemClock.elapsedRealtime()
         val age = (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000
         val fix = Fix(location.time, location.latitude, location.longitude, location.accuracy,
@@ -344,7 +398,7 @@ class Recorder : Service(), LocationListener {
         if (!filter.take(fix, age, lastSignal, location.provider == LocationManager.GPS_PROVIDER)) return
         // At rest the known place counts: GPS wandering around it would add metres nobody went.
         val place = rest.anchor?.takeIf { rest.resting }
-        unsaved.addLast(fix.copy(lat = place?.lat ?: fix.lat, lon = place?.lon ?: fix.lon, altitude = seaLevel(location), steps = sensors.takeSteps()))
+        unsaved.addLast(fix.copy(lat = place?.lat ?: fix.lat, lon = place?.lon ?: fix.lon, altitude = seaLevel(location), steps = sensors.takeSteps(), part = part))
         store()
     }
 
@@ -386,6 +440,7 @@ class Recorder : Service(), LocationListener {
             version.value++
         }
         sender?.wake()
+        Widgets.refresh(this, now = false)
         show(false)
     }
 
@@ -395,24 +450,28 @@ class Recorder : Service(), LocationListener {
         if (!force && now - lastNotified < 5000) return
         lastNotified = now
         val text = buildString {
+            if (current.paused > 0) append("Pausiert seit ${formatClock(current.paused)} · ")
             if (points > 0) append(formatDistance(summary.metres)).append(" · ").append(points).append(" Punkte") else append(message.value)
             liveStatus.value.takeIf { it.isNotEmpty() }?.let { append(" · ").append(it) }
         }
-        notify(this, RUNNING_ID, notification(text, current.started))
+        notify(this, RUNNING_ID, notification(text, current))
     }
 
-    private fun notification(text: String, started: Long): Notification {
+    private fun notification(text: String, current: Session?): Notification {
+        val held = (current?.paused ?: 0) > 0
+        val toggle = PendingIntent.getService(this, if (held) 8 else 7, Intent(this, Recorder::class.java).setAction(if (held) "continue" else "pause"), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 0, Intent(this, Recorder::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
-            .setContentTitle("LH2GPX · Aufnahme läuft")
+            .setContentTitle(if (held) "LH2GPX · Aufnahme pausiert" else "LH2GPX · Aufnahme läuft")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentIntent(openApp(this))
-            .setWhen(started).setUsesChronometer(true).setShowWhen(true)
+            .setWhen((current?.started ?: System.currentTimeMillis()) + (current?.rested ?: 0)).setUsesChronometer(!held).setShowWhen(!held)
             .setOngoing(true).setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(android.R.drawable.ic_media_pause, "Beenden", stop)
+            .addAction(if (held) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause, if (held) "Weiter" else "Pause", toggle)
+            .addAction(android.R.drawable.ic_delete, "Beenden", stop)
             .build()
     }
 
@@ -428,18 +487,21 @@ class Recorder : Service(), LocationListener {
             if (current != null) runCatching {
                 val tracks = Tracks.get(this, current.owner)
                 val now = System.currentTimeMillis()
-                if (current.auto && summary.metres < AutoStart.LEAST_METRES) { // a few steps at home are no recording
+                if (current.auto && !byHand && summary.metres < AutoStart.LEAST_METRES) { // a few steps at home are no recording
                     tracks.delete(current.track)
                     Notices.mark(this, listOf("autostart:${current.track}"), dismissed = true)
                 } else {
-                    if (!current.auto && stored > 0 && now - stored > Gap.FROM_MS) tracks.gap(current.track, Gap(stored, now, cause ?: Gap.NO_GPS))
+                    if (!current.auto && current.paused == 0L && stored > 0 && now - stored > Gap.FROM_MS) tracks.gap(current.track, Gap(stored, now, cause ?: Gap.NO_GPS))
                     tracks.finish(current.track)
                 }
+                // Ended during a pause: it lasts until now, but after the last point it takes no time away.
+                if (current.paused > 0) tracks.gap(current.track, Gap(current.paused, now, Gap.PAUSED))
                 Notices.mark(this, listOf("recording:${current.track}"))
             }
             if (byHand) Options(this).stopped = System.currentTimeMillis()
             message.value = if (unsaved.isEmpty()) text else "$text · ${unsaved.size} Punkte nicht gespeichert"
             Background.recordingEnded(this)
+            Widgets.refresh(this)
             stopSelf()
         }
     }
@@ -455,6 +517,7 @@ class Recorder : Service(), LocationListener {
 
     override fun onDestroy() {
         active.value = false
+        paused.value = false
         liveStatus.value = ""
         manager.removeUpdates(this)
         handler.removeCallbacksAndMessages(null)

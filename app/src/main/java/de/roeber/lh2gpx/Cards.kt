@@ -125,14 +125,16 @@ fun NoticeSwitches(linked: Boolean, revision: Int) {
 
 /** Which parts of a recording are missing, and why. */
 @Composable
-fun GapList(gaps: List<Gap>, fixes: List<Fix>) {
-    val whole = fixes.last().time - fixes.first().time
+fun GapList(all: List<Gap>, fixes: List<Fix>) {
+    val (pauses, gaps) = all.partition { it.paused }
+    val end = fixes.last().time
+    val whole = end - fixes.first().time - pauses.filter { it.end in 1..end }.sumOf { it.end - it.start }
     val lost = gaps.filter { it.end > 0 && it.start < fixes.last().time }.sumOf { it.end - it.start }
     if (whole > 0) Text(if (gaps.isEmpty()) "Ohne Lücken aufgezeichnet." else
         "${((whole - lost).coerceAtLeast(0) * 100 / whole)} % der Zeit erfasst, ${gaps.size} ${if (gaps.size == 1) "Lücke" else "Lücken"}.", style = MaterialTheme.typography.bodyMedium)
-    gaps.takeLast(30).forEach { g ->
+    all.takeLast(30).forEach { g ->
         Column {
-            Text(if (g.end == 0L) "Ab ${formatClock(g.start)} nicht fortgesetzt" else "${formatClock(g.start)} – ${formatClock(g.end)} · ${formatDuration((g.end - g.start) / 1000)}",
+            Text(if (g.end == 0L) "Ab ${formatClock(g.start)}" + if (g.paused) "" else " nicht fortgesetzt" else "${formatClock(g.start)} – ${formatClock(g.end)} · ${formatDuration((g.end - g.start) / 1000)}",
                 style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             small(g.cause)
         }

@@ -101,7 +101,13 @@ class RecordingTest {
     private fun idle() {
         // Recording thread, then notifications and state on the main thread.
         repeat(3) {
-            ShadowLooper.getAllLoopers().filter { it.thread.isAlive }.forEach { shadowOf(it).idle() }
+            ShadowLooper.getAllLoopers().filter { it.thread.isAlive }.forEach {
+                try { shadowOf(it).idle() } catch (e: IllegalStateException) {
+                    // The thread of a service that was just ended may quit between the check and the call.
+                    it.thread.join(2000)
+                    if (it.thread.isAlive) throw e
+                }
+            }
         }
     }
 
@@ -157,6 +163,32 @@ class RecordingTest {
         repeat(25) { minute() }
         assertNull(Session.load(app))
         assertTrue(tracks.infos().single().finished)
+        service.destroy()
+    }
+
+    @Test fun pauseKeepsDistanceAndTimeOut() {
+        shadowOf(location).setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        val start = Intent(app, Recorder::class.java).setAction("start").putExtra("profile", "NORMAL").putExtra("seconds", 10)
+        val service = Robolectric.buildService(Recorder::class.java, start).create()
+        service.get().onStartCommand(start, 0, 1)
+        idle()
+        repeat(3) { measure(it) }
+        fun send(action: String) { service.get().onStartCommand(Intent(app, Recorder::class.java).setAction(action), 0, 2); idle() }
+        send("pause")
+        assertTrue(Recorder.paused.value)
+        repeat(5) { measure(3 + it) }
+        assertEquals(3, tracks.infos().single().points)
+        send("continue")
+        assertFalse(Recorder.paused.value)
+        repeat(3) { measure(8 + it) }
+        send("stop")
+        val info = tracks.infos().single()
+        val fixes = tracks.read(info.id)
+        assertEquals(listOf(0, 0, 0, 1, 1, 1), fixes.map { it.part })
+        assertEquals(2, splitFixes(fixes).size)
+        assertEquals(4 * 111.2, info.metres, 1.0)
+        assertEquals(1, tracks.gaps(info.id).count { it.cause == Gap.PAUSED })
+        assertTrue("finished by hand", info.finished)
         service.destroy()
     }
 }

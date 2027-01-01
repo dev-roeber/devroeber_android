@@ -50,7 +50,8 @@ open class Web(context: Context) {
                 if (o.isNull("lat")) null else o.optDouble("lat"), if (o.isNull("lon")) null else o.optDouble("lon")) },
             miles = mirror.items("settings").firstOrNull()?.optJSONObject("data")?.optString("units") == "mi",
             webTracks = mirror.items("track").filter { !it.isNull("first") && it.optInt("points") > 0 }
-                .map { WebTrack(it.getString("id"), it.getDouble("first").toLong(), it.getDouble("last").toLong(), it.getInt("points")) }
+                .map { WebTrack(it.getString("id"), it.getDouble("first").toLong(), it.getDouble("last").toLong(), it.getInt("points"),
+                    if (it.isNull("name")) null else it.getString("name"), if (it.isNull("client")) null else it.getString("client")) }
                 .sortedByDescending { it.last }
         )
     }
@@ -151,28 +152,28 @@ open class Web(context: Context) {
         check(workspace() == owner)
         val token = checkNotNull(store.getString("key", null))
         var count = 0
-        val batches = fixes.chunked(1000)
+        val batches = uploadBatches(fixes)
         val journalKey = "upload:" + workspace() + ":" + UUID.fromString(id)
         val journal = store.getString(journalKey, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
         var resume = journal?.optInt("next", 0) ?: 0
         if (resume !in 0..batches.size) resume = 0
         var prefix = ByteArray(32)
-        fun payload(index: Int, batch: List<Fix>): JSONObject {
+        fun payload(batch: Pair<Int, List<Fix>>): JSONObject {
             val points = JSONArray()
-            batch.forEach { points.put(point(it)) }
-            return JSONObject().put("start", index * 1000).put("points", points)
+            batch.second.forEach { points.put(point(it)) }
+            return JSONObject().put("start", batch.first).put("points", points)
         }
         fun hash(previous: ByteArray, body: JSONObject): ByteArray =
             MessageDigest.getInstance("SHA-256").apply { update(previous) }.digest(body.toString().toByteArray(Charsets.UTF_8))
         fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
-        for (index in 0 until resume) prefix = hash(prefix, payload(index, batches[index]))
+        for (index in 0 until resume) prefix = hash(prefix, payload(batches[index]))
         if (resume > 0 && hex(prefix) != journal?.optString("hash")) {
             resume = 0; prefix = ByteArray(32)
         }
         count = if (resume > 0) journal?.optInt("stored") ?: 0 else 0
         batches.forEachIndexed { index, batch ->
             if (index < resume) { onProgress(index + 1, batches.size); return@forEachIndexed }
-            val body = payload(index,batch)
+            val body = payload(batch)
             prefix = hash(prefix, body)
             var attempts = 0
             var response: JSONObject? = null
@@ -275,17 +276,63 @@ open class Web(context: Context) {
 
     /** The unit is an account setting and applies to website and both apps. */
     fun setMiles(miles: Boolean) {
-        request("PUT", "sync/settings", JSONObject().put("units", if (miles) "mi" else "km"))
+        saveSetting("units", if (miles) "mi" else "km")
+    }
+
+    private fun saveSetting(name: String, value: Any) {
+        val owner = workspace()
+        request("PUT", "sync/settings", JSONObject().put(name, value)).optJSONObject("data")?.let { Mirror.get(appContext, owner).settings(it) }
+    }
+
+    /** Goals in metres, 0 without one. They belong to the account and apply to both apps. */
+    fun goal(name: String): Double = Mirror.get(appContext, workspace()).items("settings").firstOrNull()
+        ?.optJSONObject("data")?.optDouble(name, 0.0)?.takeIf { it.isFinite() && it > 0 } ?: 0.0
+    fun setGoal(name: String, metres: Double) = saveSetting(name, if (metres > 0) metres else JSONObject.NULL)
+
+    /** Hands names to the account, by server or client id. Returns the ids it knows. */
+    open fun sendNames(names: Map<String, String>): Set<String> {
+        val rows = JSONArray().apply { names.forEach { (id, name) -> put(JSONObject().put("track", id).put("name", name.filterNot { it.isISOControl() }.take(80))) } }
+        val done = request("POST", "sync/changes", JSONObject().put("names", rows)).optJSONArray("renamed") ?: return emptySet()
+        return (0 until done.length()).map { done.getString(it).lowercase() }.toSet()
+    }
+
+    fun renameWebTrack(id: String, name: String) {
+        val owner = workspace()
+        val clean = name.trim().take(80)
+        check(sendNames(mapOf(id to clean)).isNotEmpty()) { "Diese Strecke gibt es im Webkonto nicht mehr." }
+        Mirror.get(appContext, owner).rename(id, clean.ifEmpty { null })
+    }
+
+    /** Names travel both ways. A recording that went out live is found in the account by its time. */
+    fun syncNames(known: List<WebTrack>) {
+        val tracks = Tracks.get(appContext, workspace())
+        val waiting = tracks.renamed()
+        if (waiting.isNotEmpty()) {
+            val infos = tracks.infos().associateBy { it.id }
+            val ids = waiting.keys.associateWith { id ->
+                known.firstOrNull { it.client == id }?.id ?: infos[id]?.let { i -> known.covering(i) }?.id ?: id
+            }
+            ids.entries.chunked(50).forEach { part ->
+                val done = sendNames(part.associate { it.value to waiting.getValue(it.key) })
+                part.filter { it.value in done }.forEach { tracks.nameSent(it.key, waiting.getValue(it.key)) }
+            }
+        }
+        known.forEach { t -> if (t.client != null && t.client !in waiting) tracks.nameReceived(t.client, t.name) }
     }
 
     /** Account switches for the look back and the monthly report. A missing entry means on. */
     fun noticeSwitch(name: String): Boolean = Mirror.get(appContext, workspace()).items("settings").firstOrNull()
         ?.optJSONObject("data")?.optBoolean(name, true) ?: true
-    fun setNoticeSwitch(name: String, on: Boolean) { request("PUT", "sync/settings", JSONObject().put(name, on)) }
+    fun setNoticeSwitch(name: String, on: Boolean) = saveSetting(name, on)
 
     /** Notices made or done here go in, the list of the account comes back. */
     open fun exchangeNotices(waiting: JSONArray): JSONArray = request("POST",
         "sync/changes?tz=" + URLEncoder.encode(TimeZone.getDefault().id, "UTF-8"), JSONObject().put("notices", waiting)).getJSONArray("notices")
+
+    /** The newest tracks, thinned for drawing. */
+    fun newest(tracks: List<WebTrack>): List<List<Fix>> = Mirror.get(appContext, workspace()).run {
+        tracks.flatMap { t -> splitFixes(read(t.id)).filter { it.size > 1 }.map { simplify(it, 6.0, 20) } }
+    }
 
     /** All tracks of a period for the overview map, thinned for drawing. */
     fun overview(from: Long, until: Long): List<List<Fix>> =
@@ -386,6 +433,8 @@ open class Web(context: Context) {
             })
             checkOwner()
             val snap = snapshot(mirror)
+            runCatching { syncNames(snap.webTracks) } // an older server does not know names yet
+            mirror.countDays()
             onProgress(SyncLiveProgress(2, "Abgeglichen", "${snap.webTracks.size} Strecken · ${snap.photos.size} Fotos · ${snap.zones.size} Zonen", 1f, pages + trackPages, totalBytes))
             snap
         }
@@ -401,6 +450,9 @@ open class Web(context: Context) {
             auth = true
         )
         val id = res.optString("id", UUID.randomUUID().toString())
+        // Kept at once: an export right after this must already leave the place out.
+        Mirror.get(appContext, workspace()).put("zone", id, JSONObject().put("kind", "zone").put("id", id)
+            .put("lat", lat).put("lon", lon).put("radius", radiusMetres))
         return PrivacyZone(id, lat, lon, radiusMetres.toDouble())
     }
 
@@ -532,3 +584,14 @@ data class SyncLiveProgress(
 )
 
 class WebError(val status: Int, val retryAfterSeconds: Int? = null) : Exception("HTTP $status")
+
+/** First sequence number and points of every package. After a pause one number stays unused, so the server draws no line across it. */
+fun uploadBatches(fixes: List<Fix>): List<Pair<Int, List<Fix>>> = buildList {
+    var from = 0
+    while (from < fixes.size) {
+        var to = from + 1
+        while (to < fixes.size && to - from < 1000 && fixes[to].part == fixes[from].part) to++
+        add(from + fixes[from].part to fixes.subList(from, to))
+        from = to
+    }
+}

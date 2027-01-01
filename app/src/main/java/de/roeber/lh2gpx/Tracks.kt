@@ -16,9 +16,11 @@ data class TrackInfo(
     val metres: Double,
     val climb: Double,
     val finished: Boolean,
-    val uploaded: Int
+    val uploaded: Int,
+    /** Milliseconds of finished pauses between the first and the last point. */
+    val paused: Long = 0
 ) {
-    val seconds: Long get() = (last - started).coerceAtLeast(0) / 1000
+    val seconds: Long get() = (last - started - paused).coerceAtLeast(0) / 1000
     val pendingUpload: Boolean get() = finished && uploaded < points
 }
 
@@ -27,7 +29,7 @@ data class TrackInfo(
  * user interface used to answer "database is locked", which ended the recording.
  */
 class Tracks private constructor(context: Context, val owner: String) :
-    SQLiteOpenHelper(context, databaseName(owner), null, 4) {
+    SQLiteOpenHelper(context, databaseName(owner), null, 5) {
 
     companion object {
         private val open = HashMap<String, Tracks>()
@@ -35,13 +37,13 @@ class Tracks private constructor(context: Context, val owner: String) :
             open.getOrPut(owner) { Tracks(context.applicationContext, owner) }
         }
         internal fun reset() = synchronized(open) { open.values.forEach { it.close() }; open.clear() }
-        private const val FIX_COLUMNS = "time,lat,lon,accuracy,altitude,speed,steps"
+        private const val FIX_COLUMNS = "time,lat,lon,accuracy,altitude,speed,steps,part"
     }
 
     init { setWriteAheadLoggingEnabled(true) }
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE fixes (track TEXT, time INTEGER, lat REAL, lon REAL, accuracy REAL, altitude REAL, speed REAL, steps INTEGER, PRIMARY KEY(track,time))")
+        db.execSQL("CREATE TABLE fixes (track TEXT, time INTEGER, lat REAL, lon REAL, accuracy REAL, altitude REAL, speed REAL, steps INTEGER, part INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(track,time))")
         createTracks(db)
         createGaps(db)
     }
@@ -52,7 +54,7 @@ class Tracks private constructor(context: Context, val owner: String) :
     private fun createTracks(db: SQLiteDatabase) = db.execSQL(
         "CREATE TABLE tracks (id TEXT PRIMARY KEY, name TEXT, started INTEGER NOT NULL, last INTEGER NOT NULL, " +
             "points INTEGER NOT NULL, metres REAL NOT NULL, climb REAL NOT NULL, finished INTEGER NOT NULL, " +
-            "uploaded INTEGER NOT NULL DEFAULT 0, live INTEGER)"
+            "uploaded INTEGER NOT NULL DEFAULT 0, live INTEGER, renamed INTEGER NOT NULL DEFAULT 0)"
     )
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -61,6 +63,13 @@ class Tracks private constructor(context: Context, val owner: String) :
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE fixes ADD COLUMN steps INTEGER")
             createGaps(db)
+        }
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE fixes ADD COLUMN part INTEGER NOT NULL DEFAULT 0")
+            if (oldVersion >= 3) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE tracks SET renamed=1 WHERE name IS NOT NULL")
+            }
         }
         if (oldVersion < 3) {
             createTracks(db)
@@ -76,8 +85,8 @@ class Tracks private constructor(context: Context, val owner: String) :
         if (fixes.isEmpty()) return
         val sum = Summary.of(fixes)
         db.execSQL(
-            "INSERT OR REPLACE INTO tracks(id,name,started,last,points,metres,climb,finished) VALUES(?,?,?,?,?,?,?,1)",
-            arrayOf<Any?>(id, name, fixes.first().time, fixes.last().time, fixes.size, sum.metres, sum.climb)
+            "INSERT OR REPLACE INTO tracks(id,name,started,last,points,metres,climb,finished,renamed) VALUES(?,?,?,?,?,?,?,1,?)",
+            arrayOf<Any?>(id, name, fixes.first().time, fixes.last().time, fixes.size, sum.metres, sum.climb, if (name == null) 0 else 1)
         )
     }
 
@@ -89,8 +98,8 @@ class Tracks private constructor(context: Context, val owner: String) :
     }
 
     private fun insert(db: SQLiteDatabase, id: String, fix: Fix) = db.execSQL(
-        "INSERT OR IGNORE INTO fixes(track,$FIX_COLUMNS) VALUES(?,?,?,?,?,?,?,?)",
-        arrayOf<Any?>(id, fix.time, fix.lat, fix.lon, fix.accuracy, fix.altitude, fix.speed, fix.steps)
+        "INSERT OR IGNORE INTO fixes(track,$FIX_COLUMNS) VALUES(?,?,?,?,?,?,?,?,?)",
+        arrayOf<Any?>(id, fix.time, fix.lat, fix.lon, fix.accuracy, fix.altitude, fix.speed, fix.steps, fix.part)
     )
 
     /** Stores one measurement. [live]: send later points of a new track to the web account. */
@@ -125,7 +134,18 @@ class Tracks private constructor(context: Context, val owner: String) :
         writableDatabase.execSQL("UPDATE tracks SET finished=1 WHERE finished=0 AND id<>?", arrayOf(except.orEmpty()))
 
     fun rename(id: String, name: String) =
-        writableDatabase.execSQL("UPDATE tracks SET name=? WHERE id=?", arrayOf(name.trim().take(80).ifEmpty { null }, id))
+        writableDatabase.execSQL("UPDATE tracks SET name=?,renamed=1 WHERE id=?", arrayOf(name.trim().take(80).ifEmpty { null }, id))
+
+    /** Names given here that the account does not know yet, by recording. */
+    fun renamed(): Map<String, String> = readableDatabase.rawQuery("SELECT id,name FROM tracks WHERE renamed=1 AND uploaded>0", null)
+        .use { rows -> buildMap { while (rows.moveToNext()) put(rows.getString(0), rows.getString(1).orEmpty()) } }
+
+    fun nameSent(id: String, name: String) =
+        writableDatabase.execSQL("UPDATE tracks SET renamed=0 WHERE id=? AND IFNULL(name,'')=?", arrayOf(id, name))
+
+    /** A name given on another device. One that still waits here wins. */
+    fun nameReceived(id: String, name: String?) =
+        writableDatabase.execSQL("UPDATE tracks SET name=? WHERE id=? AND renamed=0 AND uploaded>0", arrayOf(name, id))
 
     fun delete(id: String) = writableDatabase.transact {
         delete("fixes", "track=?", arrayOf(id))
@@ -144,11 +164,12 @@ class Tracks private constructor(context: Context, val owner: String) :
     ).use { rows -> buildList { while (rows.moveToNext()) add(Gap(rows.getLong(0), rows.getLong(1), rows.getString(2))) } }
 
     fun infos(): List<TrackInfo> = readableDatabase.rawQuery(
-        "SELECT id,name,started,last,points,metres,climb,finished,uploaded FROM tracks ORDER BY last DESC", null
+        "SELECT id,name,started,last,points,metres,climb,finished,uploaded,(SELECT IFNULL(SUM(until-start),0) FROM gaps " +
+            "WHERE track=id AND cause='${Gap.PAUSED}' AND until>0 AND until<=last) FROM tracks ORDER BY last DESC", null
     ).use { rows ->
         buildList {
             while (rows.moveToNext()) add(TrackInfo(rows.getString(0), rows.getString(1), rows.getLong(2), rows.getLong(3),
-                rows.getInt(4), rows.getDouble(5), rows.getDouble(6), rows.getInt(7) == 1, rows.getInt(8)))
+                rows.getInt(4), rows.getDouble(5), rows.getDouble(6), rows.getInt(7) == 1, rows.getInt(8), rows.getLong(9)))
         }
     }
 
@@ -174,7 +195,8 @@ class Tracks private constructor(context: Context, val owner: String) :
         rows.getLong(0), rows.getDouble(1), rows.getDouble(2), rows.getFloat(3),
         if (rows.isNull(4)) null else rows.getDouble(4),
         speed = if (rows.isNull(5)) null else rows.getFloat(5),
-        steps = if (rows.isNull(6)) null else rows.getInt(6)
+        steps = if (rows.isNull(6)) null else rows.getInt(6),
+        part = rows.getInt(7)
     )
 
     // The live queue is a position per track inside the originals: nothing waiting

@@ -22,6 +22,25 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>
+            <!-- Track files from other apps, for example a mail or a file manager. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/gpx+xml"/>
+                <data android:mimeType="application/gpx"/>
+                <data android:mimeType="application/geo+json"/>
+                <data android:mimeType="application/vnd.google-earth.kml+xml"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/octet-stream"/>
+                <data android:mimeType="application/json"/>
+                <data android:mimeType="application/xml"/>
+                <data android:mimeType="text/xml"/>
+            </intent-filter>
         </activity>
         <!-- Not exported: only the app itself may start a recording this way. -->
         <activity-alias android:name=".StartNow" android:targetActivity=".MainActivity" android:exported="false"/>
@@ -32,6 +51,18 @@
         <service android:name=".Recorder" android:exported="false" android:foregroundServiceType="location"/>
         <receiver android:name=".MotionReceiver" android:exported="false"/>
         <receiver android:name=".NoticeReceiver" android:exported="false"/>
+        <receiver android:name=".RecordingWidget" android:exported="true" android:label="@string/widget_recording">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_recording"/>
+        </receiver>
+        <receiver android:name=".DistanceWidget" android:exported="true" android:label="@string/widget_distance">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_distance"/>
+        </receiver>
+        <receiver android:name=".LatestWidget" android:exported="true" android:label="@string/widget_latest">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_latest"/>
+        </receiver>
         <receiver android:name=".ResumeReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>

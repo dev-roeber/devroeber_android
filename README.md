@@ -2,19 +2,23 @@
 
 Native App zum [LH2GPX-Webkonto](https://lh2gpx.devroeber.de/), mit dem Ziel desselben Funktionsumfangs wie die iOS-App.
 
-## Aktueller Stand 31.12.2026 (Version 1.2.0)
+## Aktueller Stand 01.01.2027 (Version 1.3.0)
 
 - **Aufnahme:** sieben Profile (1 bis 300 s), Vordergrunddienst. Beendet Android den Prozess, setzt die App dieselbe Strecke fort, auch nach Neustart oder Update (bis 12 Stunden Lücke). Ohne „Immer zulassen“ oder nach einem Startverbot kommt eine Mitteilung.
+- **Pause:** in der App, der Mitteilung und im Widget. Sie zählt weder als Zeit noch als Strecke und endet nach 12 Stunden mit der Aufnahme.
 - **Daten:** Höhe über dem Meer, Tempo, Genauigkeit. Bei Stillstand mindestens ein Punkt alle zwei Minuten. Vor 1.1.0 gespeicherte Höhen sind Ellipsoidhöhen (in Deutschland etwa 45 m zu hoch).
 - **Live:** dauerhafte Warteschlange in der Datenbank. Pakete haben feste IDs und werden mit wachsenden Pausen wiederholt.
 - **Webkonto:** Kopplung per QR, automatischer Upload beendeter Strecken nach Zustimmung, Abgleich alle 6 Stunden im Hintergrund, WLAN-Regel, Fotos, Privatzonen, Einheiten.
-- **Karte:** Aufnahmen, einzelne Webstrecken und alle Wege eines Jahres, Stile Straßen und Gelände, Höhenprofil, Fotos.
-- **Statistik:** je Aufnahme und aus dem Webkonto (Jahre, Monate, Wochentage, Rekorde, Fortbewegung, Orte, Quellen), auch offline aus dem letzten Stand.
-- **Dateien:** Import von GPX, GeoJSON, KML mit Zeitangaben (`gx:Track`) und Google Takeout. Export als GPX, GeoJSON, KML und CSV ohne Punkte in Privatzonen.
+- **Karte:** MapLibre mit den Stilen Straßen, Gelände und Satellit, 3D-Ansicht, Heatmap aller Wege, Strecke nach Tempo gefärbt, Höhenprofil, Fotos, die neuesten 60 Strecken oder ein ganzes Jahr.
+- **Statistik:** je Aufnahme mit Abschnitten je Kilometer oder Meile, Tage als Kalender, Wochen- und Monatsziele (im Webkonto, gelten in beiden Apps) und Auswertung des Webkontos, auch offline.
+- **Bild teilen:** Strecke und Werte als Bild, Start und Ziel auf Wunsch ausgeblendet, Privatzonen immer.
+- **Namen:** Umbenennen wirkt im Webkonto und auf allen Geräten.
+- **Widgets:** Aufnahme, Kilometer, Letzte Strecke.
+- **Dateien:** Import von GPX, GeoJSON, KML mit Zeitangaben (`gx:Track`) und Google Takeout, auch direkt aus anderen Apps geöffnet. Export als GPX, GeoJSON, KML und CSV ohne Punkte in Privatzonen.
 - **Akku-Automatik** (an): nach 3 Minuten an einem Ort misst GPS nur noch jede Minute, der Bewegungssensor weckt den vollen Takt. Nicht im Profil Präzision.
 - **Aufnahme-Protokoll:** Lücken ab 5 Minuten mit Ursache (kein GPS, Standort aus, Freigabe, Energiesparmodus, vom System beendet, Neustart) und Anteil der erfassten Zeit.
 - **Verkehrsmittel** (an): Gehen, Laufen, Rad, Auto oder Bahn, Flugzeug aus Tempo und Schrittzähler, nur auf dem Gerät.
-- **Automatischer Start** (aus): nachfragen oder starten über die Bewegungserkennung der Google-Play-Dienste. Endet nach 20 Minuten an einem Ort, sendet nichts live, verwirft Wege unter 300 m.
+- **Automatischer Start** (aus): nachfragen oder starten über die Bewegungserkennung der Google-Play-Dienste. Endet nach 20 Minuten an einem Ort, sendet nichts live, verwirft Wege unter 300 m, wenn sie von selbst endet.
 - **Mitteilungen:** dieselbe Liste wie Website und iOS-App ([Vertrag](https://github.com/dev-roeber/lh2gpx_webseite/blob/main/docs/SYNC-API.md)), stündlicher Abgleich. „Heute vor einem Jahr“ und Monatsbericht um 9 Uhr, ohne Webkonto aus den Aufnahmen des Geräts.
 - **Schnellstart:** Kachel in den Schnelleinstellungen.
 
@@ -22,7 +26,7 @@ Offen: Abnahme auf echten Geräten (gesperrter Bildschirm über Stunden, Herstel
 
 ## Entwickeln
 
-JDK 17, Android SDK 35, Android 8.0 oder neuer. `./gradlew testDebugUnitTest assembleDebug lintDebug`. Mit `SCREENS=1` legt der Oberflächentest Bilder unter `app/build/screens` ab.
+JDK 17, Android SDK 35, Android 8.0 oder neuer. `./gradlew testDebugUnitTest assembleRelease lintRelease`. Ausgeliefert wird der Release-Build (R8, ohne Umbenennung). Die Actions fahren die App bei jedem Pull Request mit `scripts/emulator-check.py` durch einen Emulator und legen Bilder ab. Mit `SCREENS=1` legt der Oberflächentest Bilder unter `app/build/screens` ab.
 
 | Datei | Aufgabe |
 |---|---|
@@ -32,6 +36,9 @@ JDK 17, Android SDK 35, Android 8.0 oder neuer. `./gradlew testDebugUnitTest ass
 | `Mirror.kt`, `Web.kt` | Serverkopie und Schnittstelle |
 | `Motion.kt`, `AutoStart.kt` | Ruhe, Schritte, Verkehrsmittel, Lücken, automatischer Start |
 | `Notices.kt`, `Cards.kt` | Mitteilungen, Schalter und Protokoll |
+| `TrackMap.kt`, `ShareImage.kt` | Karte und geteiltes Bild |
+| `Days.kt`, `DaysView.kt` | Tage, Ziele, Abschnitte, Tempofarben |
+| `Widgets.kt` | Widgets für den Startbildschirm |
 | `TrackIO.kt` | Import und Export |
 
 ## Installieren und aktualisieren
@@ -40,4 +47,4 @@ Android nimmt ein Update nur mit derselben Signatur an. Die Actions verwenden de
 
 ## Datenschutz
 
-Aufnahmen bleiben in einer privaten Datenbank auf dem Gerät. Übertragen wird erst nach Kopplung und Zustimmung (Live, automatisch oder einzeln), dann mit allen Koordinaten; Privatzonen wendet der Server an. Trennen löscht die Serverkopie und beginnt einen leeren Datenbestand. Den Geräteschlüssel zusätzlich im Webkonto widerrufen.
+Aufnahmen bleiben in einer privaten Datenbank auf dem Gerät. Übertragen wird erst nach Kopplung und Zustimmung (Live, automatisch oder einzeln), dann mit allen Koordinaten; Privatzonen wendet der Server an. Trennen löscht die Serverkopie und beginnt einen leeren Datenbestand. Den Geräteschlüssel zusätzlich im Webkonto widerrufen. Kartenbilder kommen von OpenFreeMap, OpenTopoMap, EOX und AWS (Höhen); diese Anbieter sehen den abgerufenen Kartenausschnitt.

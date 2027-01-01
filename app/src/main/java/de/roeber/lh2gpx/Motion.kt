@@ -120,6 +120,7 @@ class MotionSensors(context: Context, private val handler: Handler, private val 
     fun stop() {
         runCatching { manager?.unregisterListener(steps) }
         if (motion != null) runCatching { manager?.cancelTriggerSensor(trigger, motion) }
+        armed = false; total = null; taken = null
     }
 }
 
@@ -130,7 +131,11 @@ data class Gap(val start: Long, val end: Long, val cause: String) {
         const val FROM_MS = 300_000L
         const val NO_GPS = "Kein GPS-Empfang"
         const val UNKNOWN = "Ursache nicht aufgezeichnet"
+        const val PAUSED = "Pausiert"
     }
+
+    /** Wanted by the owner, so nothing is missing. */
+    val paused get() = cause == PAUSED
 }
 
 /** Recorded gaps, and holes of older recordings whose cause nobody wrote down. */
