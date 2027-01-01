@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
@@ -770,7 +771,7 @@ class MainActivity : ComponentActivity() {
             },
             onClick = onToggle
         ) {
-            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+            Icon(if (active) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text(
                 if (active) "Aufnahme stoppen" else "Aufnahme starten",
@@ -1337,7 +1338,7 @@ class MainActivity : ComponentActivity() {
             KpiTile(Modifier.weight(1f), "Ø Tempo", formatSpeed(if (moving > 0) distance / moving else avgSpeed))
             KpiTile(Modifier.weight(1f), "Aufstieg", formatHeight(info?.climb ?: 0.0))
         }
-        GelaendeCard(title = "Streckendetails", subtitle = "Lokale Übersicht (${list.size} gespeicherte Strecken)") {
+        GelaendeCard(title = "Streckendetails", subtitle = "Lokale Übersicht (${if (list.size == 1) "1 gespeicherte Strecke" else "${list.size} gespeicherte Strecken"})") {
             DetailRow("Aufgezeichnet am", formatDate(fixes.first().time))
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             DetailRow("Zeitraum", "${formatClock(fixes.first().time)} – ${formatClock(fixes.last().time)}")
