@@ -71,8 +71,8 @@ jobs:
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           df -h / | tail -1
-          yes | "$TOOLS/sdkmanager" --install emulator platform-tools "system-images;android-34;google_apis;x86_64" > /dev/null || true
-          echo no | "$TOOLS/avdmanager" create avd -n phone -k "system-images;android-34;google_apis;x86_64" -d pixel_6
+          yes | "$TOOLS/sdkmanager" --install emulator platform-tools "system-images;android-36;google_apis;x86_64" > /dev/null || true
+          echo no | "$TOOLS/avdmanager" create avd -n phone -k "system-images;android-36;google_apis;x86_64" -d pixel_6
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu lavapipe -memory 4096 > emulator.log 2>&1 &
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           export PATH="$ANDROID_HOME/platform-tools:$PATH"

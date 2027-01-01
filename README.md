@@ -2,18 +2,21 @@
 
 Native App zum [LH2GPX-Webkonto](https://lh2gpx.devroeber.de/), mit dem Ziel desselben Funktionsumfangs wie die iOS-App.
 
-## Aktueller Stand 01.01.2027 (Version 1.3.1)
+## Aktueller Stand 01.01.2027 (Version 1.4.0)
 
 - **Aufnahme:** sieben Profile (1 bis 300 s), Vordergrunddienst. Beendet Android den Prozess, setzt die App dieselbe Strecke fort, auch nach Neustart oder Update (bis 12 Stunden Lücke). Ohne „Immer zulassen“ oder nach einem Startverbot kommt eine Mitteilung.
 - **Pause:** in der App, der Mitteilung und im Widget. Sie zählt weder als Zeit noch als Strecke und endet nach 12 Stunden mit der Aufnahme.
 - **Daten:** Höhe über dem Meer, Tempo, Genauigkeit. Bei Stillstand mindestens ein Punkt alle zwei Minuten. Vor 1.1.0 gespeicherte Höhen sind Ellipsoidhöhen (in Deutschland etwa 45 m zu hoch).
 - **Live:** dauerhafte Warteschlange in der Datenbank. Pakete haben feste IDs und werden mit wachsenden Pausen wiederholt.
 - **Webkonto:** Kopplung per QR, automatischer Upload beendeter Strecken nach Zustimmung, Abgleich alle 6 Stunden im Hintergrund, WLAN-Regel, Fotos, Privatzonen, Einheiten.
-- **Karte:** MapLibre mit den Stilen Straßen, Gelände und Satellit, 3D-Ansicht, Heatmap aller Wege, Strecke nach Tempo gefärbt, Höhenprofil, Fotos, die neuesten 60 Strecken oder ein ganzes Jahr.
+- **Karte:** füllt die ganze Seite (MapLibre). „Strecken“ wählt Gerät, Webkonto oder alle Wege, „Ebenen“ sortiert Kartenbild, Tempofarben, Heatmap, Fotos und Privatzonen. Ein hochziehbares Blatt zeigt Werte, Profile, Höhenrelief, Abschnitte, Fotos, Teilen und Verwalten, auf breiten Bildschirmen als Spalte.
+- **3D:** Strecke abfliegen, Höhenrelief, Jahresgebirge unter Statistik, Tage.
+- **Einstellungen** (Konto): neun Bereiche mit je einer Statuszeile. Der Hintergrund-Check prüft Standort, Akku, Mitteilungen und Bewegungserkennung und öffnet die passende Freigabe.
+- **Android 16:** die laufende Aufnahme als Live Update mit Balken bis zum nächsten Kilometer. „Jeden Kilometer melden“ ist ab Werk aus.
 - **Statistik:** je Aufnahme mit Abschnitten je Kilometer oder Meile, Tage als Kalender, Wochen- und Monatsziele (im Webkonto, gelten in beiden Apps) und Auswertung des Webkontos, auch offline.
 - **Bild teilen:** Strecke und Werte als Bild, Start und Ziel auf Wunsch ausgeblendet, Privatzonen immer.
 - **Namen:** Umbenennen wirkt im Webkonto und auf allen Geräten.
-- **Widgets:** Aufnahme, Kilometer, Letzte Strecke.
+- **Widgets:** Aufnahme, Kilometer, Letzte Strecke, Ziele, Aktive Tage, Rückblick.
 - **Dateien:** Import von GPX, GeoJSON, KML mit Zeitangaben (`gx:Track`) und Google Takeout, auch direkt aus anderen Apps geöffnet. Export als GPX, GeoJSON, KML und CSV ohne Punkte in Privatzonen.
 - **Akku-Automatik** (an): nach 3 Minuten an einem Ort misst GPS nur noch jede Minute, der Bewegungssensor weckt den vollen Takt. Nicht im Profil Präzision.
 - **Aufnahme-Protokoll:** Lücken ab 5 Minuten mit Ursache (kein GPS, Standort aus, Freigabe, Energiesparmodus, vom System beendet, Neustart) und Anteil der erfassten Zeit.
@@ -26,7 +29,7 @@ Offen: Abnahme auf echten Geräten (gesperrter Bildschirm über Stunden, Herstel
 
 ## Entwickeln
 
-JDK 17, Android SDK 35, Android 8.0 oder neuer. `./gradlew testDebugUnitTest assembleRelease lintRelease`. Ausgeliefert wird der Release-Build (R8, ohne Umbenennung). Die Actions fahren die App bei jedem Pull Request mit `scripts/emulator-check.py` durch einen Emulator und legen Bilder ab. Mit `SCREENS=1` legt der Oberflächentest Bilder unter `app/build/screens` ab.
+JDK 17, Android SDK 36, Android 8.0 oder neuer. `./gradlew testDebugUnitTest assembleRelease lintRelease`. Ausgeliefert wird der Release-Build (R8, ohne Umbenennung). Die Actions fahren die App bei jedem Pull Request mit `scripts/emulator-check.py` durch einen Emulator und legen Bilder ab. Mit `SCREENS=1` legt der Oberflächentest Bilder unter `app/build/screens` ab.
 
 | Datei | Aufgabe |
 |---|---|
@@ -36,7 +39,10 @@ JDK 17, Android SDK 35, Android 8.0 oder neuer. `./gradlew testDebugUnitTest ass
 | `Mirror.kt`, `Web.kt` | Serverkopie und Schnittstelle |
 | `Motion.kt`, `AutoStart.kt` | Ruhe, Schritte, Verkehrsmittel, Lücken, automatischer Start |
 | `Notices.kt`, `Cards.kt` | Mitteilungen, Schalter und Protokoll |
-| `TrackMap.kt`, `ShareImage.kt` | Karte und geteiltes Bild |
+| `MapPage.kt`, `TrackMap.kt`, `TrackList.kt` | Kartenseite, Karte, Streckenliste |
+| `RecordPage.kt`, `StatsPage.kt`, `SettingsPage.kt`, `Checks.kt` | übrige Seiten, Hintergrund-Check |
+| `Flight.kt`, `FlightControls.kt`, `Space.kt` | Streckenflug, Relief, Jahresgebirge |
+| `ShareImage.kt` | geteiltes Bild |
 | `Days.kt`, `DaysView.kt` | Tage, Ziele, Abschnitte, Tempofarben |
 | `Widgets.kt` | Widgets für den Startbildschirm |
 | `TrackIO.kt` | Import und Export |

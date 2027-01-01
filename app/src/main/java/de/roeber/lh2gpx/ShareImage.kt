@@ -60,8 +60,8 @@ object ShareImage {
                     // The map may show a little more than asked for; the own line follows the picture.
                     val a = shot.pixelForLatLng(LatLng(lat(top), Math.toDegrees(left)))
                     val b = shot.pixelForLatLng(LatLng(lat(top - pixel * MAP), Math.toDegrees(left + pixel * WIDTH)))
-                    val scale = shot.bitmap.width / (WIDTH / 2f)
-                    val src = Rect((a.x * scale).roundToInt(), (a.y * scale).roundToInt(), (b.x * scale).roundToInt(), (b.y * scale).roundToInt())
+                    // These places already count in pixels of the picture.
+                    val src = Rect(a.x.roundToInt(), a.y.roundToInt(), b.x.roundToInt(), b.y.roundToInt())
                     val out = Bitmap.createBitmap(WIDTH, MAP, Bitmap.Config.ARGB_8888)
                     Canvas(out).apply { drawColor(0xFFE8EEE9.toInt()); drawBitmap(shot.bitmap, src, Rect(0, 0, WIDTH, MAP), Paint(Paint.FILTER_BITMAP_FLAG)) }
                     if (go.isActive) go.resume(out)
@@ -95,7 +95,7 @@ object ShareImage {
             val fits = text.breakText(s, true, width, null)
             canvas.drawText(if (fits < s.length) s.take((fits - 1).coerceAtLeast(0)) + "…" else s, x, y, text)
         }
-        if (ground != null) write("© OpenStreetMap · OpenFreeMap", 16f, MAP - 14f, 20f, 0xCC33413A.toInt())
+        // The credit of the map is already part of the ground picture.
         canvas.drawRect(0f, MAP.toFloat(), WIDTH.toFloat(), HEIGHT.toFloat(), Paint().apply { color = 0xFF0B3D24.toInt() })
         write(title, 56f, MAP + 84f, 52f, Color.WHITE, true)
         write("$date · LH2GPX", 56f, MAP + 134f, 30f, 0xFFC3F4D0.toInt())

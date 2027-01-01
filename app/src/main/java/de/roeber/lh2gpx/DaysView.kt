@@ -159,7 +159,7 @@ fun SplitList(all: List<Split>) {
 
 /** Speed along the way, in the colours of the map. */
 @Composable
-fun SpeedProfile(fixes: List<Fix>) {
+fun SpeedProfile(fixes: List<Fix>, onWay: (Double?) -> Unit = {}) {
     val profile = computed(emptyList<Pair<Double, Double>>(), fixes) {
         val speeds = legSpeeds(fixes)
         var way = 0.0
@@ -168,18 +168,8 @@ fun SpeedProfile(fixes: List<Fix>) {
     }
     if (profile.size < 3 || profile.last().first <= 0) return
     val top = profile.maxOf { it.second }.coerceAtLeast(0.1)
-    val color = MaterialTheme.colorScheme.secondary
-    Text("Spitze ${formatSpeed(top)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Canvas(Modifier.fillMaxWidth().height(100.dp).semantics { contentDescription = "Tempoprofil bis ${formatSpeed(top)}" }) {
-        val line = Path()
-        profile.forEachIndexed { i, (way, v) ->
-            val x = (way / profile.last().first * size.width).toFloat()
-            val y = (size.height - 2 - v / top * (size.height - 6)).toFloat()
-            if (i == 0) line.moveTo(x, y) else line.lineTo(x, y)
-        }
-        drawPath(line, color, style = Stroke(2.dp.toPx()))
-        drawLine(color.copy(alpha = 0.3f), androidx.compose.ui.geometry.Offset(0f, size.height), androidx.compose.ui.geometry.Offset(size.width, size.height))
-    }
+    Text("Tempo, Spitze ${formatSpeed(top)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+    WayChart(profile, MaterialTheme.colorScheme.secondary, filled = false, "Tempoprofil bis ${formatSpeed(top)}", { formatSpeed(it) }, low = 0.0, onWay = onWay)
 }
 
 /** What the colours of the track mean. */

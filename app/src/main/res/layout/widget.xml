@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget" android:layout_width="match_parent"
     android:layout_height="match_parent" android:background="@drawable/widget_background" android:gravity="center_vertical"
-    android:orientation="vertical" android:padding="14dp">
+    android:orientation="vertical" android:padding="12dp">
     <TextView android:id="@+id/widget_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end"
         android:maxLines="1" android:textColor="#FFC3F4D0" android:textSize="12sp" android:textStyle="bold"/>
     <TextView android:id="@+id/widget_value" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end"
@@ -11,10 +11,10 @@
     <ImageView android:id="@+id/widget_image" android:layout_width="match_parent" android:layout_height="0dp" android:layout_marginTop="6dp"
         android:layout_weight="1" android:importantForAccessibility="no" android:scaleType="fitCenter" android:visibility="gone"/>
     <LinearLayout android:id="@+id/widget_buttons" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="8dp" android:orientation="horizontal" android:visibility="gone">
-        <TextView android:id="@+id/widget_first" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1"
+        android:layout_marginTop="6dp" android:orientation="horizontal" android:visibility="gone">
+        <TextView android:id="@+id/widget_first" android:layout_width="0dp" android:layout_height="38dp" android:layout_weight="1"
             android:background="@drawable/widget_button" android:gravity="center" android:maxLines="1" android:textColor="#FFFFFFFF" android:textStyle="bold"/>
-        <TextView android:id="@+id/widget_second" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="8dp"
+        <TextView android:id="@+id/widget_second" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginStart="8dp"
             android:layout_weight="1" android:background="@drawable/widget_button" android:gravity="center" android:maxLines="1"
             android:textColor="#FFFFFFFF" android:textStyle="bold"/>
     </LinearLayout>

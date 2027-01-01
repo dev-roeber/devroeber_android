@@ -6,5 +6,11 @@
     <string name="widget_distance_text">Letzte 7 und 30 Tage und dieses Jahr</string>
     <string name="widget_latest">Letzte Strecke</string>
     <string name="widget_latest_text">Form, Länge und Dauer der letzten Strecke</string>
+    <string name="widget_goals">Ziele</string>
+    <string name="widget_goals_text">Wie weit du mit Wochen- und Monatsziel bist</string>
+    <string name="widget_days">Aktive Tage</string>
+    <string name="widget_days_text">Deine letzten 12 Wochen als Kalender</string>
+    <string name="widget_memory">Rückblick</string>
+    <string name="widget_memory_text">Dein Weg am gleichen Tag in früheren Jahren</string>
     <string name="shortcut_start">Aufnahme starten</string>
 </resources>

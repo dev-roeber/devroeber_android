@@ -20,17 +20,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-private fun small(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+fun small(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
-private fun SwitchRow(title: String, text: String, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) = Row(
+fun SwitchRow(title: String, text: String, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) = Row(
     modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically
 ) {
     Column(modifier = Modifier.weight(1f)) {
         Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
         small(text)
     }
-    Switch(checked = on, enabled = enabled, onCheckedChange = change)
+    // The outline of the theme is too pale to recognise a switch that is off.
+    val edge = MaterialTheme.colorScheme.onSurfaceVariant
+    Switch(checked = on, enabled = enabled, onCheckedChange = change, colors = SwitchDefaults.colors(uncheckedThumbColor = edge, uncheckedBorderColor = edge))
 }
 
 @Composable
@@ -64,15 +66,15 @@ fun AutomaticSwitches() {
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }.toTypedArray())
 
-    SwitchRow("Akku-Automatik", "Misst seltener, solange du stehst, und wieder genau, sobald du dich bewegst. Nicht im Profil Präzision.", battery) {
+    SwitchRow("Akku-Automatik", "Misst seltener, solange du stehst. Nicht im Profil Präzision.", battery) {
         battery = it; options.battery = it
     }
-    SwitchRow("Verkehrsmittel erkennen", "Trennt Gehen, Laufen, Rad und Auto über Tempo und Schrittzähler. Bleibt auf dem Gerät.", transport) {
+    SwitchRow("Verkehrsmittel erkennen", "Unterscheidet Gehen, Laufen, Rad und Auto. Bleibt auf dem Gerät.", transport) {
         transport = it; options.transport = it
         if (it && !feels) askMotion()
     }
     Text("Automatischer Start", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-    small(if (possible) "Erkennt, dass du losgehst oder losfährst. Endet nach 20 Min. an einem Ort von selbst und sendet nichts live."
+    small(if (possible) "Merkt, wenn du losgehst oder losfährst. Endet nach 20 Min. an einem Ort."
         else "Braucht die Google-Play-Dienste. Auf diesem Gerät fehlen sie.")
     if (possible) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         AutoStart.Mode.entries.forEach { m ->

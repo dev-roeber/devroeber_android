@@ -166,7 +166,7 @@ object Notices {
         }
     }
 
-    private val AGO = listOf("", "einem Jahr", "zwei Jahren", "drei Jahren", "vier Jahren", "fünf Jahren", "sechs Jahren")
+    val AGO = listOf("", "einem Jahr", "zwei Jahren", "drei Jahren", "vier Jahren", "fünf Jahren", "sechs Jahren")
 
     /** Look back and monthly report from the recordings of the phone, by the rules of the server. */
     fun localNotices(tracks: List<TrackInfo>, today: LocalDate, zone: ZoneId, options: Options? = null): List<Notice> {
