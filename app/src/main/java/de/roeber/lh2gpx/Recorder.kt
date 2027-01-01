@@ -86,7 +86,7 @@ class Recorder : Service(), LocationListener {
             channels(context)
             val go = PendingIntent.getForegroundService(context, 6, chosen(context), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             notify(context, OFFER_ID, NotificationCompat.Builder(context, OFFERS)
-                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setSmallIcon(R.drawable.ic_stat_route)
                 .setContentTitle(title).setContentText("Weg aufzeichnen? Endet nach 20 Min. an einem Ort von selbst.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH).setTimeoutAfter(900_000)
                 .setOnlyAlertOnce(true).setAutoCancel(true).setContentIntent(openApp(context))
@@ -150,7 +150,7 @@ class Recorder : Service(), LocationListener {
             Session.load(context)?.let { Notices.add(context, Notice("recording:${it.track}", "Aufnahme unterbrochen",
                 "Begonnen um ${formatClock(it.started)}. Zum Fortsetzen die App öffnen.", "track=${it.track}", System.currentTimeMillis())) }
             notify(context, ALERT_ID, NotificationCompat.Builder(context, ALERTS)
-                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setSmallIcon(R.drawable.ic_stat_route)
                 .setContentTitle("Aufnahme unterbrochen")
                 .setContentText("Tippe hier, um die Aufnahme fortzusetzen.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -464,7 +464,7 @@ class Recorder : Service(), LocationListener {
         return NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle(if (held) "LH2GPX · Aufnahme pausiert" else "LH2GPX · Aufnahme läuft")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setSmallIcon(R.drawable.ic_stat_route)
             .setContentIntent(openApp(this))
             .setWhen((current?.started ?: System.currentTimeMillis()) + (current?.rested ?: 0)).setUsesChronometer(!held).setShowWhen(!held)
             .setOngoing(true).setOnlyAlertOnce(true)

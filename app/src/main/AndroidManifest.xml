@@ -45,7 +45,7 @@
         <!-- Not exported: only the app itself may start a recording this way. -->
         <activity-alias android:name=".StartNow" android:targetActivity=".MainActivity" android:exported="false"/>
         <service android:name=".StartTile" android:exported="true" android:label="LH2GPX Aufnahme"
-            android:icon="@android:drawable/ic_menu_mylocation" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            android:icon="@drawable/ic_stat_route" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
         </service>
         <service android:name=".Recorder" android:exported="false" android:foregroundServiceType="location"/>
