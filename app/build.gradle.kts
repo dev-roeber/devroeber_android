@@ -11,7 +11,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 0) + 100
-        versionName = "1.2.0"
+        versionName = "1.3.0"
     }
     buildFeatures { compose = true; buildConfig = true }
     // Without a fixed key every build is signed differently and Android refuses the update.
@@ -42,7 +42,8 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.4.2")
     implementation("androidx.security:security-crypto:1.1.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
-    implementation("org.osmdroid:osmdroid-android:6.1.20")
+    // The OpenGL build runs on more phones than the default one with Vulkan.
+    implementation("org.maplibre.gl:android-sdk-opengl:13.9.0")
     testImplementation(platform("androidx.compose:compose-bom:2025.04.01"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

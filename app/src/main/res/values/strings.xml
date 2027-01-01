@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_recording">Aufnahme</string>
+    <string name="widget_recording_text">Aufnahme starten, anhalten und beenden</string>
+    <string name="widget_distance">Kilometer</string>
+    <string name="widget_distance_text">Letzte 7 und 30 Tage und dieses Jahr</string>
+    <string name="widget_latest">Letzte Strecke</string>
+    <string name="widget_latest_text">Form, Länge und Dauer der letzten Strecke</string>
+    <string name="shortcut_start">Aufnahme starten</string>
+</resources>

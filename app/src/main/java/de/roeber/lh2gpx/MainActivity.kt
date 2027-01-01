@@ -157,6 +157,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val openNotice = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    private val openFile = kotlinx.coroutines.flow.MutableStateFlow<Uri?>(null)
     private val startNow = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     override fun onNewIntent(intent: Intent) {
@@ -170,13 +171,42 @@ class MainActivity : ComponentActivity() {
             intent.component = null
             startNow.value = true
         }
+        if (intent?.action == Intent.ACTION_VIEW || intent?.action == Intent.ACTION_SEND) {
+            val file = intent.data ?: androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            intent.action = null; intent.data = null; intent.removeExtra(Intent.EXTRA_STREAM)
+            // Only files handed over by another app, never a path into our own storage.
+            if (file?.scheme == "content" && file.authority != "$packageName.fileprovider") openFile.value = file
+        }
         intent?.getStringExtra("notice")?.let { intent.removeExtra("notice"); openNotice.value = it }
+    }
+
+    /** Reads a track file and stores its tracks on this phone. Not for the main thread. */
+    private fun importFile(uri: Uri): String {
+        val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Import"
+        val result = checkNotNull(contentResolver.openInputStream(uri)) { "Datei nicht lesbar." }.use {
+            try { TrackImport.parse(it, name) }
+            catch (e: IllegalStateException) { throw e }
+            catch (_: Exception) { error("Die Datei ist beschädigt oder unvollständig.") }
+        }
+        check(result.tracks.isNotEmpty()) {
+            if (result.undated > 0) "Die Punkte in dieser Datei haben keine Uhrzeit und lassen sich nicht einordnen."
+            else "In der Datei wurden keine GPS-Punkte gefunden."
+        }
+        val db = Tracks.get(applicationContext, Web.workspace(applicationContext))
+        result.tracks.forEach { db.import(it.name, it.fixes) }
+        Recorder.version.value++
+        Widgets.refresh(applicationContext)
+        if (runCatching { Web(applicationContext).autoUpload() }.getOrDefault(false)) Background.syncSoon(applicationContext)
+        return "${result.tracks.size} Strecken mit ${result.tracks.sumOf { it.fixes.size }} Punkten importiert." +
+            if (result.undated > 0) " ${result.undated} Punkte ohne Uhrzeit ausgelassen." else ""
     }
 
     override fun onStart() {
         super.onStart()
         // The app is visible: Android allows a recording it interrupted to go on.
         Recorder.resume(this, visible = true)
+        Widgets.refresh(this)
         kotlin.concurrent.thread { Background.schedule(applicationContext); Background.noticesRegular(applicationContext); Background.noticesSoon(applicationContext); AutoStart.apply(applicationContext) }
     }
 
@@ -196,7 +226,29 @@ class MainActivity : ComponentActivity() {
         val active by Recorder.active.collectAsState()
         val message by Recorder.message.collectAsState()
         val liveStatus by Recorder.liveStatus.collectAsState()
-                val scope = rememberCoroutineScope()
+        val paused by Recorder.paused.collectAsState()
+        val scope = rememberCoroutineScope()
+        var shownDay by rememberSaveable { mutableStateOf<String?>(null) }
+        val incoming by openFile.collectAsState()
+        var importText by remember { mutableStateOf<String?>(null) }
+        incoming?.let { uri ->
+            AlertDialog(
+                onDismissRequest = { openFile.value = null },
+                title = { Text("Datei importieren?") },
+                text = { Text("Die Strecken werden auf diesem Gerät gespeichert und erscheinen unter „Karte“.") },
+                confirmButton = { Button(onClick = {
+                    openFile.value = null
+                    importText = "Datei wird gelesen …"
+                    scope.launch {
+                        importText = withContext(Dispatchers.IO) { runCatching { importFile(uri) }.getOrElse { it.message ?: "Die Datei konnte nicht gelesen werden." } }
+                        shownDay = null; tab = 1
+                    }
+                }) { Text("Importieren") } },
+                dismissButton = { TextButton(onClick = { openFile.value = null }) { Text("Abbrechen") } }
+            )
+        }
+        importText?.let { AlertDialog(onDismissRequest = { importText = null }, title = { Text("Import") }, text = { Text(it) },
+            confirmButton = { TextButton(onClick = { importText = null }) { Text("Schließen") } }) }
         val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             val profile = Profile.entries[mode]
             Recorder.start(this@MainActivity, profile, if (profile == Profile.INDIVIDUAL) ownSeconds else profile.seconds)
@@ -340,10 +392,7 @@ class MainActivity : ComponentActivity() {
             val target = notice.link.orEmpty().substringAfter('=')
             when (notice.link.orEmpty().substringBefore('=')) {
                 "day" -> {
-                    fun Long.day() = Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate().toString()
-                    val here = list.firstOrNull { it.started.day() == target }
-                    val there = webTracks.filter { it.first.day() == target }.maxByOrNull { it.points }
-                    if (here != null) { selectedWebTrack = null; selection = here.id } else if (there != null) loadWebTrack(there.id)
+                    shownDay = target
                     tab = 1
                 }
                 "month" -> tab = 2
@@ -424,7 +473,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     StatusPill(
-                        label = if (active) "Aktiv" else if (linked) "Webkonto" else "Lokal",
+                        label = if (paused) "Pause" else if (active) "Aktiv" else if (linked) "Webkonto" else "Lokal",
                         highlighted = active || linked
                     )
                 }
@@ -460,6 +509,7 @@ class MainActivity : ComponentActivity() {
                         active = active,
                         linked = linked,
                         message = message,
+                        paused = paused,
                         singleSendStatus = singleSendStatus,
                         mode = mode,
                         onModeChange = { mode = it; prefs.edit().putInt("profile", it).apply() },
@@ -506,6 +556,9 @@ class MainActivity : ComponentActivity() {
                         list = list,
                         current = current,
                         onSelect = { selection = it },
+                        day = shownDay,
+                        revision = accountRevision,
+                        onDayClosed = { shownDay = null },
                         owner = owner,
                         active = active,
                         fixes = fixes,
@@ -519,6 +572,7 @@ class MainActivity : ComponentActivity() {
                         webTrackError = webTrackError,
                         onSelectWebTrack = ::loadWebTrack,
                         onChanged = { selection = null; selectedWebTrack = null; webTrackFixes = emptyList(); accountRevision++ },
+                        onRenamed = { accountRevision++ },
                         darkTheme = when (themeMode) {
                             ThemeMode.DARK -> true
                             ThemeMode.LIGHT -> false
@@ -534,6 +588,8 @@ class MainActivity : ComponentActivity() {
                         distance = distance,
                         durationSec = durationSec,
                         linked = linked,
+                        revision = accountRevision,
+                        onDay = { shownDay = it.toString(); tab = 1 },
                         statsYear = statsYear,
                         onStatsYearChange = { statsYear = it },
                         statYears = statYears,
@@ -647,6 +703,7 @@ class MainActivity : ComponentActivity() {
         active: Boolean,
         linked: Boolean,
         message: String,
+        paused: Boolean,
         singleSendStatus: String,
         mode: Int,
         onModeChange: (Int) -> Unit,
@@ -672,7 +729,7 @@ class MainActivity : ComponentActivity() {
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    if (active) "AUFNAHME AKTIV" else "BEREIT FÜR DEINE STRECKE",
+                    if (paused) "AUFNAHME PAUSIERT" else if (active) "AUFNAHME AKTIV" else "BEREIT FÜR DEINE STRECKE",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFC3F4D0)
@@ -721,6 +778,11 @@ class MainActivity : ComponentActivity() {
                 fontWeight = FontWeight.Bold
             )
         }
+
+        if (active) OutlinedButton(
+            modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp),
+            onClick = { Recorder.pause(this, !paused) }
+        ) { Text(if (paused) "Weiter" else "Pause", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
 
         BackgroundCard(active)
 
@@ -778,7 +840,7 @@ class MainActivity : ComponentActivity() {
         }
 
         if (fixes.isNotEmpty()) {
-            val avgAcc = remember(fixes) { fixes.filter { it.accuracy >= 0 }.map { it.accuracy }.average().takeIf { it.isFinite() } ?: 0.0 }
+            val avgAcc = computed(0.0, fixes) { fixes.filter { it.accuracy >= 0 }.map { it.accuracy }.average().takeIf { it.isFinite() } ?: 0.0 }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 KpiTile(Modifier.weight(1f), "Letzter Fix", formatClock(fixes.last().time))
                 KpiTile(Modifier.weight(1f), "Ø Genauigkeit", "±${avgAcc.toInt()} m")
@@ -890,6 +952,9 @@ class MainActivity : ComponentActivity() {
     private fun MapTab(
         list: List<TrackInfo>,
         current: String?,
+        day: String?,
+        revision: Int,
+        onDayClosed: () -> Unit,
         owner: String,
         active: Boolean,
         onSelect: (String) -> Unit,
@@ -904,12 +969,20 @@ class MainActivity : ComponentActivity() {
         webTrackError: String?,
         onSelectWebTrack: (String) -> Unit,
         onChanged: () -> Unit,
+        onRenamed: () -> Unit,
         darkTheme: Boolean
     ) {
-        // 0 recordings of this phone, 1 one track of the account, 2 all tracks of the account
-        var source by rememberSaveable { mutableIntStateOf(if (selectedWebTrack != null) 1 else 0) }
+        // 0 recordings of this phone, 1 one track of the account, 2 all tracks of the account, 3 one day
+        var source by rememberSaveable(day) { mutableIntStateOf(if (day != null) 3 else if (selectedWebTrack != null) 1 else 0) }
+        val prefs = remember { getSharedPreferences("ui_prefs", MODE_PRIVATE) }
+        var tilted by remember { mutableStateOf(prefs.getBoolean("map_3d", false)) }
+        var speed by remember { mutableStateOf(prefs.getBoolean("map_speed", false)) }
+        var heat by remember { mutableStateOf(prefs.getBoolean("map_heat", false)) }
+        var picture by remember { mutableStateOf(false) }
+        var hideEnds by remember { mutableStateOf(true) }
+        fun keep(name: String, on: Boolean) = prefs.edit().putBoolean(name, on).apply()
         var centerTrigger by remember { mutableIntStateOf(0) }
-        var style by rememberSaveable { mutableStateOf(MapStyle.STREETS) }
+        var style by remember { mutableStateOf(MapStyle.entries.getOrElse(prefs.getInt("map_style", 0)) { MapStyle.STREETS }) }
         var showPhotos by rememberSaveable { mutableStateOf(true) }
         var showZones by rememberSaveable { mutableStateOf(true) }
         var openPhoto by remember { mutableStateOf<WebPhoto?>(null) }
@@ -921,15 +994,16 @@ class MainActivity : ComponentActivity() {
         var year by rememberSaveable { mutableIntStateOf(0) }
         var overview by remember { mutableStateOf(emptyList<List<Fix>>()) }
         var overviewLoading by remember { mutableStateOf(false) }
-        val place = if (linked) source else 0
+        val place = if (linked || source == 3 && day != null) source else 0
 
-        if (linked) Chips {
+        if (linked || place == 3) Chips {
+            if (place == 3) FilterChip(selected = true, onClick = { source = 0; onDayClosed() }, label = { Text("${formatDay(day.orEmpty())} ✕") })
             FilterChip(selected = place == 0, onClick = { source = 0 }, label = { Text("Aufnahmen (${list.size})") })
-            FilterChip(selected = place == 1, onClick = {
+            if (linked) FilterChip(selected = place == 1, onClick = {
                 source = 1
                 if (selectedWebTrack == null) webTracks.firstOrNull()?.let { onSelectWebTrack(it.id) }
             }, label = { Text("Webkonto (${webTracks.size})") })
-            FilterChip(selected = place == 2, onClick = { source = 2 }, label = { Text("Alle Wege") })
+            if (linked) FilterChip(selected = place == 2, onClick = { source = 2 }, label = { Text("Alle Wege") })
         }
         when (place) {
             0 -> TrackSelectorRow(list, current, onSelect)
@@ -937,23 +1011,26 @@ class MainActivity : ComponentActivity() {
                 Chips {
                     webTracks.take(200).forEach { track ->
                         FilterChip(selected = track.id == selectedWebTrack, onClick = { onSelectWebTrack(track.id) },
-                            label = { Text("${formatDate(track.first)}, ${formatClock(track.first)}") })
+                            label = { Text(track.name ?: "${formatDate(track.first)}, ${formatClock(track.first)}") })
                     }
                 }
                 webTrackError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
             2 -> {
-                val chosen = if (year in years) year else years.firstOrNull() ?: 0
-                Chips { years.forEach { y -> FilterChip(selected = y == chosen, onClick = { year = y }, label = { Text(y.toString()) }) } }
+                val chosen = if (year in years) year else 0
+                Chips { FilterChip(selected = chosen == 0, onClick = { year = 0 }, label = { Text("Neueste") }); years.forEach { y -> FilterChip(selected = y == chosen, onClick = { year = y }, label = { Text(y.toString()) }) } }
                 LaunchedEffect(chosen, webTracks) {
                     overviewLoading = true
                     overview = withContext(Dispatchers.IO) {
                         val zone = ZoneId.systemDefault()
                         fun start(y: Int) = java.time.LocalDate.of(y, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
-                        runCatching { Web(applicationContext).overview(start(chosen), start(chosen + 1)) }.getOrDefault(emptyList())
+                        runCatching { if (chosen == 0) Web(applicationContext).newest(webTracks.take(60)) else Web(applicationContext).overview(start(chosen), start(chosen + 1)) }.getOrDefault(emptyList())
                     }
                     overviewLoading = false
                 }
+            }
+            3 -> LaunchedEffect(day, revision) {
+                overview = withContext(Dispatchers.IO) { runCatching { DayBook.lines(applicationContext, java.time.LocalDate.parse(day)) }.getOrDefault(emptyList()) }
             }
         }
         if (place == 1 && webTrackLoading || place == 2 && overviewLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -964,14 +1041,19 @@ class MainActivity : ComponentActivity() {
                 .clip(RoundedCornerShape(18.dp))
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
         ) {
-            OsmMapView(
-                trackKey = when (place) { 0 -> current; 1 -> "web:$selectedWebTrack"; else -> "all:${overview.firstOrNull()?.firstOrNull()?.time}" },
-                fixes = shownFixes,
-                zones = if (showZones) zones else emptyList(),
-                photos = if (showPhotos) photos else emptyList(),
-                others = if (place == 2) overview else emptyList(),
+            TrackMap(
+                trackKey = when (place) { 0 -> current; 1 -> "web:$selectedWebTrack"; 3 -> "day:$day"; else -> "all:${overview.firstOrNull()?.firstOrNull()?.time}" },
+                content = MapContent(
+                    fixes = shownFixes,
+                    others = if (place >= 2) overview else emptyList(),
+                    zones = if (showZones) zones else emptyList(),
+                    photos = if (showPhotos) photos else emptyList(),
+                    speed = speed, heat = heat && place == 2
+                ),
                 style = style,
                 darkTheme = darkTheme,
+                tilted = tilted,
+                follow = active && place == 0 && current == list.firstOrNull()?.id,
                 centerTrigger = centerTrigger,
                 onPhoto = { openPhoto = it },
                 modifier = Modifier.fillMaxSize()
@@ -990,7 +1072,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         Chips {
-            MapStyle.entries.forEach { m -> FilterChip(selected = style == m, onClick = { style = m }, label = { Text(m.title) }) }
+            FilterChip(selected = tilted, onClick = { tilted = !tilted; keep("map_3d", tilted) }, label = { Text("3D") })
+            if (place == 2) FilterChip(selected = heat, onClick = { heat = !heat; keep("map_heat", heat) }, label = { Text("Heatmap") })
+            if (place < 2) FilterChip(selected = speed, onClick = { speed = !speed; keep("map_speed", speed) }, label = { Text("Tempo") })
+            MapStyle.entries.forEach { m -> FilterChip(selected = style == m, onClick = { style = m; prefs.edit().putInt("map_style", m.ordinal).apply() }, label = { Text(m.title) }) }
             if (linked) {
                 FilterChip(selected = showPhotos, onClick = { showPhotos = !showPhotos }, label = { Text("Fotos") })
                 FilterChip(selected = showZones, onClick = { showZones = !showZones }, label = { Text("Privatzonen") })
@@ -998,7 +1083,16 @@ class MainActivity : ComponentActivity() {
         }
 
         openPhoto?.let { photo -> PhotoDialog(photo, onDelete = null, onClose = { openPhoto = null }) }
-        if (place == 2) return
+        if (speed && place < 2 && shownFixes.size > 2) SpeedLegend()
+        if (place == 3) {
+            val sum = computed(0.0, overview) { overview.sumOf { Summary.of(it).metres } }
+            val time = computed(0L, overview) { overview.sumOf { it.last().time - it.first().time } / 1000 }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                KpiTile(Modifier.weight(1f), "Distanz", formatDistance(sum))
+                KpiTile(Modifier.weight(1f), "Unterwegs", formatDuration(time))
+            }
+        }
+        if (place >= 2) return
         if (shownFixes.isEmpty()) {
             EmptyStateCard(
                 title = if (place == 1) "Keine Strecke ausgewählt" else "Noch keine Aufnahme",
@@ -1009,10 +1103,11 @@ class MainActivity : ComponentActivity() {
         }
 
         val info = if (place == 0) list.firstOrNull { it.id == current } else null
-        val summary = remember(shownFixes, info) { info?.let { it.metres to it.climb } ?: Summary.of(shownFixes).let { it.metres to it.climb } }
-        val seconds = (shownFixes.last().time - shownFixes.first().time) / 1000L
-        val moving = remember(shownFixes) { movingSeconds(shownFixes) }
-        val title = info?.name ?: formatDate(shownFixes.first().time)
+        val summary = computed(0.0 to 0.0, shownFixes, info) { info?.let { it.metres to it.climb } ?: Summary.of(shownFixes).let { it.metres to it.climb } }
+        val seconds = info?.seconds ?: ((shownFixes.last().time - shownFixes.first().time) / 1000L)
+        val moving = computed(0L, shownFixes) { movingSeconds(shownFixes) }
+        val webName = if (place == 1) webTracks.firstOrNull { it.id == selectedWebTrack }?.name else null
+        val title = info?.name ?: webName ?: formatDate(shownFixes.first().time)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             KpiTile(Modifier.weight(1f), "Distanz", formatDistance(summary.first))
             KpiTile(Modifier.weight(1f), "Dauer", formatDuration(seconds))
@@ -1025,7 +1120,9 @@ class MainActivity : ComponentActivity() {
             DetailRow("In Bewegung", formatDuration(moving))
             if (moving > 0) DetailRow("Ø Tempo in Bewegung", formatSpeed(summary.first / moving))
             HeightProfile(shownFixes)
+            SpeedProfile(shownFixes)
         }
+        SplitCard(shownFixes)
         val along = remember(photos, shownFixes) {
             val range = shownFixes.first().time - 60_000..shownFixes.last().time + 60_000
             photos.filter { (TrackImport.time(it.taken) ?: 0L) in range }
@@ -1041,12 +1138,36 @@ class MainActivity : ComponentActivity() {
                     }) { Text(format.title) }
                 }
             }
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { picture = true }) { Text("Bild teilen") }
             if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
             if (!active || place == 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (info != null) TextButton(onClick = { renaming = info.name.orEmpty() }) { Text("Umbenennen") }
+                TextButton(onClick = { renaming = (info?.name ?: webName).orEmpty() }) { Text("Umbenennen") }
                 TextButton(onClick = { deleting = true }) { Text(if (place == 0) "Vom Gerät löschen" else "Aus Webkonto löschen", color = MaterialTheme.colorScheme.error) }
             }
         }
+        if (picture) AlertDialog(
+            onDismissRequest = { picture = false },
+            title = { Text("Bild teilen") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Karte und Werte als Bild, 1080 × 1350." + if (zones.isEmpty()) "" else " Privatzonen fehlen darauf.")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Start und Ziel ausblenden (je 200 m)", Modifier.weight(1f))
+                    Switch(checked = hideEnds, onCheckedChange = { hideEnds = it })
+                }
+            } },
+            confirmButton = { Button(onClick = {
+                picture = false
+                status = "Bild wird erstellt …"
+                scope.launch {
+                    status = try {
+                        val file = ShareImage.file(applicationContext, shownFixes, zones, hideEnds, title, summary.first, moving, summary.second)
+                        if (file == null) "Die Strecke ist zu kurz oder liegt ganz in ausgeblendeten Bereichen."
+                        else { ShareImage.share(this@MainActivity, file); "" }
+                    } catch (_: Exception) { "Das Bild konnte nicht erstellt werden." }
+                }
+            }) { Text("Teilen") } },
+            dismissButton = { TextButton(onClick = { picture = false }) { Text("Abbrechen") } }
+        )
         renaming?.let { name ->
             AlertDialog(
                 onDismissRequest = { renaming = null },
@@ -1054,7 +1175,19 @@ class MainActivity : ComponentActivity() {
                 text = { OutlinedTextField(name, { renaming = it.take(80) }, singleLine = true, label = { Text("Name") }) },
                 confirmButton = { TextButton(onClick = {
                     renaming = null
-                    scope.launch(Dispatchers.IO) { info?.let { Tracks.get(applicationContext, owner).rename(it.id, name) }; Recorder.version.value++ }
+                    val web = selectedWebTrack
+                    scope.launch {
+                        status = try {
+                            withContext(Dispatchers.IO) {
+                                if (info != null) { Tracks.get(applicationContext, owner).rename(info.id, name); Background.syncSoon(applicationContext) }
+                                else if (web != null) Web(applicationContext).renameWebTrack(web, name)
+                            }
+                            Recorder.version.value++
+                            if (info == null) onRenamed()
+                            ""
+                        } catch (e: WebError) { formatApiError(e.status)
+                        } catch (_: Exception) { "Umbenennen nicht möglich. Bitte Verbindung prüfen." }
+                    }
                 }) { Text("Speichern") } },
                 dismissButton = { TextButton(onClick = { renaming = null }) { Text("Abbrechen") } }
             )
@@ -1088,6 +1221,13 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun SplitCard(fixes: List<Fix>) {
+        val miles = Units.miles.value
+        val all = computed(emptyList<Split>(), fixes, miles) { splits(fixes, if (miles) 1609.344 else 1000.0) }
+        if (all.isNotEmpty()) GelaendeCard(title = "Abschnitte", subtitle = "Zeit in Bewegung, Tempo und Aufstieg je ${if (miles) "Meile" else "Kilometer"}") { SplitList(all) }
+    }
+
+    @Composable
     private fun PhotoStrip(photos: List<WebPhoto>, onOpen: (WebPhoto) -> Unit) {
         androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(photos.size, key = { photos[it].id }) { i ->
@@ -1112,6 +1252,8 @@ class MainActivity : ComponentActivity() {
         distance: Double,
         durationSec: Long,
         linked: Boolean,
+        revision: Int,
+        onDay: (java.time.LocalDate) -> Unit,
         statsYear: Int,
         onStatsYearChange: (Int) -> Unit,
         statYears: List<Int>,
@@ -1120,24 +1262,31 @@ class MainActivity : ComponentActivity() {
         webStatsError: String?,
         onRetryWebStats: () -> Unit
     ) {
-        var showWeb by rememberSaveable { mutableStateOf(false) }
-        if (linked) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    modifier = Modifier.weight(1f),
-                    selected = !showWeb,
-                    onClick = { showWeb = false },
-                    label = { Text("Lokal") }
-                )
-                FilterChip(
-                    modifier = Modifier.weight(1f),
-                    selected = showWeb,
-                    onClick = { showWeb = true },
-                    label = { Text("Webkonto") }
-                )
+        var part by rememberSaveable { mutableIntStateOf(0) }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOfNotNull("Strecke", "Tage", if (linked) "Webkonto" else null).forEachIndexed { i, title ->
+                FilterChip(modifier = Modifier.weight(1f), selected = part == i, onClick = { part = i }, label = { Text(title) })
             }
         }
-        if (linked && showWeb) {
+        if (part == 1) {
+            val days by androidx.compose.runtime.produceState<List<DaySum>?>(null, revision, list.size) {
+                value = withContext(Dispatchers.IO) { runCatching { DayBook.days(applicationContext) }.getOrDefault(emptyList()) }
+            }
+            var month by rememberSaveable { mutableStateOf(java.time.YearMonth.now()) }
+            val all = days
+            if (all == null) { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()); return }
+            GelaendeCard(title = "Ziele", subtitle = if (linked) "Gelten in beiden Apps." else null) { GoalCard(all, revision) }
+            GelaendeCard(title = "Tage", subtitle = "Tippe auf einen Tag, um seine Wege zu sehen.") {
+                MonthCalendar(remember(all) { all.associateBy { it.day } }, month, { month = it }, onDay)
+                val first = month.atDay(1)
+                val inMonth = all.filter { it.day >= first.toString() && it.day <= month.atEndOfMonth().toString() }
+                DetailRow("Strecke im Monat", formatDistance(inMonth.sumOf { it.metres }))
+                DetailRow("Aktive Tage", inMonth.size.toString())
+                DetailRow("Aufstieg", formatHeight(inMonth.sumOf { it.climb }))
+            }
+            return
+        }
+        if (linked && part == 2) {
             val years = listOf(0) + statYears
             if (years.size > 1) {
                 Row(
@@ -1177,8 +1326,8 @@ class MainActivity : ComponentActivity() {
         }
         val info = list.firstOrNull { it.id == current }
         val avgSpeed = if (durationSec > 0L) distance / durationSec else 0.0
-        val topSpeed = remember(fixes) { fixes.maxOfOrNull { it.speed ?: 0f }?.takeIf { it > 0 } }
-        val moving = remember(fixes) { movingSeconds(fixes) }
+        val topSpeed = computed<Float?>(null, fixes) { fixes.maxOfOrNull { it.speed ?: 0f }?.takeIf { it > 0 } }
+        val moving = computed(0L, fixes) { movingSeconds(fixes) }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             KpiTile(Modifier.weight(1f), "Strecke", formatDistance(distance))
@@ -1198,15 +1347,16 @@ class MainActivity : ComponentActivity() {
             DetailRow("GPS-Punkte", fixes.size.toString())
             DetailRow("Webkonto", if (info?.pendingUpload == false && info.finished) "Gesichert" else "Noch nicht hochgeladen")
         }
-        val split = remember(fixes) { if (Options(this).transport) transport(fixes) else emptyList() }
+        val split = computed(emptyList<TransportSum>(), fixes) { if (Options(this).transport) transport(fixes) else emptyList() }
         if (split.isNotEmpty()) GelaendeCard(title = "Verkehrsmittel", subtitle = "Erkannt aus Tempo und Schritten, ohne Pausen") {
             split.forEach { DetailRow(it.mode.title, "${formatDistance(it.metres)} · ${formatDuration(it.seconds)} · Ø ${formatSpeed(it.metres / it.seconds.coerceAtLeast(1))}") }
         }
         val gaps by androidx.compose.runtime.produceState(emptyList<Gap>(), current, fixes) {
             value = withContext(Dispatchers.IO) { runCatching { gapsOf(fixes, Tracks.get(applicationContext, Web.workspace(applicationContext)).gaps(current!!)) }.getOrDefault(emptyList()) }
         }
+        SplitCard(fixes)
         GelaendeCard(title = "Aufnahme-Protokoll") { GapList(gaps, fixes) }
-        GelaendeCard(title = "Höhenprofil") { HeightProfile(fixes) }
+        GelaendeCard(title = "Höhe und Tempo") { HeightProfile(fixes); SpeedProfile(fixes) }
     }
 
     @Composable
@@ -1370,23 +1520,7 @@ class MainActivity : ComponentActivity() {
 
         val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) runTask {
-                val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Import"
-                val result = checkNotNull(contentResolver.openInputStream(uri)) { "Datei nicht lesbar." }.use {
-                    try { TrackImport.parse(it, name) }
-                    catch (e: IllegalStateException) { throw e }
-                    catch (_: Exception) { error("Die Datei ist beschädigt oder unvollständig.") }
-                }
-                check(result.tracks.isNotEmpty()) {
-                    if (result.undated > 0) "Die Punkte in dieser Datei haben keine Uhrzeit und lassen sich nicht einordnen."
-                    else "In der Datei wurden keine GPS-Punkte gefunden."
-                }
-                val db = Tracks.get(applicationContext, owner)
-                result.tracks.forEach { db.import(it.name, it.fixes) }
-                Recorder.version.value++
-                if (autoUpload) Background.syncSoon(applicationContext)
-                "${result.tracks.size} Strecken mit ${result.tracks.sumOf { it.fixes.size }} Punkten importiert." +
-                    if (result.undated > 0) " ${result.undated} Punkte ohne Uhrzeit ausgelassen." else ""
+                importFile(uri)
             }
         }
 
@@ -1608,10 +1742,10 @@ class MainActivity : ComponentActivity() {
                 }
                 OutlinedButton(
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = !busy && fixes.isNotEmpty(),
+                    enabled = !busy,
                     onClick = {
-                        val pt = fixes.last()
                         runTask {
+                            val pt = checkNotNull(currentFix(applicationContext)) { "Keine genaue Position gefunden. Bitte im Freien erneut versuchen." }
                             val w = Web(applicationContext)
                             val created = w.createZone(pt.lat, pt.lon, zoneRadius)
                             val updated = zones + created
@@ -1622,7 +1756,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (fixes.isEmpty()) "Zuerst GPS-Punkt aufzeichnen" else "Privatzone hier anlegen ($zoneRadius m)")
+                    Text("Privatzone hier anlegen ($zoneRadius m)")
                 }
                 zones.forEachIndexed { idx, z ->
                     Row(

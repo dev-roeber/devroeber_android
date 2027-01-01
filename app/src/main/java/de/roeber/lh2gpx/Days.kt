@@ -1,0 +1,155 @@
+package de.roeber.lh2gpx
+
+import android.content.Context
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
+
+data class DaySum(val day: String, val metres: Double, val seconds: Long, val climb: Double, val tracks: Int = 1) {
+    val date: LocalDate get() = LocalDate.parse(day)
+    operator fun plus(o: DaySum) = DaySum(day, metres + o.metres, seconds + o.seconds, climb + o.climb, tracks + o.tracks)
+}
+
+/** One track, cut at every local midnight. */
+fun daySums(fixes: List<Fix>, zone: ZoneId): List<DaySum> {
+    val out = mutableListOf<DaySum>()
+    var from = 0
+    while (from < fixes.size) {
+        val day = Instant.ofEpochMilli(fixes[from].time).atZone(zone).toLocalDate()
+        val end = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        var to = from + 1
+        while (to < fixes.size && fixes[to].time in fixes[from].time until end) to++
+        val part = fixes.subList(from, to)
+        val sum = Summary.of(part)
+        var ms = 0L
+        for (i in 1 until part.size) if (part[i - 1].connectedTo(part[i])) ms += part[i].time - part[i - 1].time
+        out += DaySum(day.toString(), sum.metres, ms / 1000, sum.climb)
+        from = to
+    }
+    return out.groupBy { it.day }.values.map { same -> same.reduce(DaySum::plus).copy(tracks = 1) }
+}
+
+/** The track of the account that already contains a recording of this phone. */
+fun List<WebTrack>.covering(info: TrackInfo): WebTrack? {
+    val middle = info.started + (info.last - info.started) / 2
+    return firstOrNull { it.client == info.id } ?: firstOrNull { middle in it.first..it.last }
+}
+
+/** Ways per day: the account plus what only this phone has. */
+object DayBook {
+    private val cached = HashMap<String, Pair<Int, List<DaySum>>>()
+
+    private fun local(context: Context, known: List<WebTrack>) =
+        Tracks.get(context, Web.workspace(context)).infos().filter { it.points > 1 && known.covering(it) == null }
+
+    private fun account(context: Context): List<WebTrack> = runCatching { Web(context).savedSnapshot().webTracks }.getOrDefault(emptyList())
+
+    fun days(context: Context, zone: ZoneId = ZoneId.systemDefault()): List<DaySum> {
+        val known = account(context)
+        val owner = Web.workspace(context)
+        val web = if (known.isEmpty()) emptyList() else Mirror.get(context, owner).run { countDays(zone); days() }
+        val own = local(context, known).flatMap { info ->
+            val day = Instant.ofEpochMilli(info.started).atZone(zone).toLocalDate()
+            if (Instant.ofEpochMilli(info.last).atZone(zone).toLocalDate() == day) listOf(DaySum(day.toString(), info.metres, info.seconds, info.climb))
+            else synchronized(cached) {
+                cached["$zone${info.id}"]?.takeIf { it.first == info.points }?.second
+                    ?: daySums(Tracks.get(context, owner).read(info.id), zone).also { cached["$zone${info.id}"] = info.points to it }
+            }
+        }
+        return (web + own).groupBy { it.day }.values.map { it.reduce(DaySum::plus) }.sortedBy { it.day }
+    }
+
+    fun lines(context: Context, day: LocalDate, zone: ZoneId = ZoneId.systemDefault()): List<List<Fix>> {
+        val from = day.atStartOfDay(zone).toInstant().toEpochMilli()
+        val until = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val tracks = Tracks.get(context, Web.workspace(context))
+        return Web(context).run { if (linked()) overview(from, until) else emptyList() } +
+            local(context, account(context)).filter { it.started < until && it.last >= from }
+                .flatMap { info -> splitFixes(tracks.read(info.id, from - 1).takeWhile { it.time < until }) }.filter { it.size > 1 }
+    }
+
+    fun metres(days: List<DaySum>, from: LocalDate, to: LocalDate) =
+        days.sumOf { if (it.day >= from.toString() && it.day <= to.toString()) it.metres else 0.0 }
+
+    fun weekStart(day: LocalDate): LocalDate = day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+
+    /** Shade in the calendar: same steps as the iOS app. */
+    fun shade(metres: Double) = when {
+        metres <= 0 -> 0
+        metres < 5_000 -> 1
+        metres < 15_000 -> 2
+        metres < 40_000 -> 3
+        else -> 4
+    }
+}
+
+/** One kilometre or mile of a track. */
+data class Split(val metres: Double, val seconds: Double, val climb: Double)
+
+/** Splits with the time in motion. A rest below 100 m is left out. */
+fun splits(fixes: List<Fix>, length: Double): List<Split> {
+    val out = mutableListOf<Split>()
+    var metres = 0.0
+    var seconds = 0.0
+    var climb = 0.0
+    val sum = Summary()
+    fixes.forEachIndexed { i, fix ->
+        val step = sum.add(fix)
+        climb += step.climb
+        if (i == 0) return@forEachIndexed
+        val time = (fix.time - fixes[i - 1].time) / 1000.0
+        if (step.metres <= 0 || time <= 0 || step.metres / time < 0.5) return@forEachIndexed
+        var left = step.metres
+        while (metres + left >= length) {
+            val share = length - metres
+            out += Split(length, seconds + time * share / step.metres, climb)
+            left -= share
+            metres = 0.0; seconds = 0.0; climb = 0.0
+        }
+        metres += left
+        seconds += time * left / step.metres
+    }
+    if (metres >= 100) out += Split(metres, seconds, climb)
+    return out
+}
+
+/** Speed per leg in metres per second, smoothed over neighbours; 0 where nothing connects two points. */
+fun legSpeeds(fixes: List<Fix>): DoubleArray {
+    val n = (fixes.size - 1).coerceAtLeast(0)
+    val way = DoubleArray(n + 1)
+    val time = DoubleArray(n + 1)
+    for (i in 0 until n) {
+        val on = fixes[i].connectedTo(fixes[i + 1])
+        way[i + 1] = way[i] + if (on) fixes[i].distance(fixes[i + 1]) else 0.0
+        time[i + 1] = time[i] + if (on) (fixes[i + 1].time - fixes[i].time) / 1000.0 else 0.0
+    }
+    return DoubleArray(n) { i ->
+        if (!fixes[i].connectedTo(fixes[i + 1])) return@DoubleArray 0.0
+        var a = i
+        var b = i
+        while (a > 0 && i - a < 2 && fixes[a - 1].connectedTo(fixes[a])) a--
+        while (b < n - 1 && b - i < 2 && fixes[b + 1].connectedTo(fixes[b + 2])) b++
+        (way[b + 1] - way[a]) / (time[b + 1] - time[a]).coerceAtLeast(0.001)
+    }
+}
+
+/** Slow to fast, same colours as the iOS app. */
+val SPEED_COLORS = listOf("#2563EB", "#0891B2", "#16A34A", "#F59E0B", "#DC2626")
+
+/** Pieces of a track with their speed step. The limits come from the track itself. */
+fun speedBands(fixes: List<Fix>): List<Pair<Int, List<Fix>>> {
+    val speeds = legSpeeds(fixes)
+    val moving = speeds.filter { it >= 0.5 }.sorted()
+    val limits = if (moving.isEmpty()) emptyList() else listOf(0.2, 0.4, 0.6, 0.8).map { moving[(it * (moving.size - 1)).toInt()] }
+    val out = mutableListOf<Pair<Int, MutableList<Fix>>>()
+    speeds.forEachIndexed { i, v ->
+        if (!fixes[i].connectedTo(fixes[i + 1])) return@forEachIndexed
+        val band = limits.count { v > it }
+        val last = out.lastOrNull()
+        if (last != null && last.first == band && last.second.last() === fixes[i]) last.second += fixes[i + 1]
+        else out += band to mutableListOf(fixes[i], fixes[i + 1])
+    }
+    return out
+}

@@ -1,0 +1,253 @@
+package de.roeber.lh2gpx
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.view.Gravity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapLibreMapOptions
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.*
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.RasterDemSource
+import org.maplibre.android.style.sources.TileSet
+import kotlin.math.cos
+
+enum class MapStyle(val title: String) { STREETS("Straßen"), TERRAIN("Gelände"), SATELLITE("Satellit") }
+
+/** Everything that lies on top of the ground map. Compared as a whole, so an unchanged map is never built again. */
+data class MapContent(
+    val fixes: List<Fix> = emptyList(),
+    val others: List<List<Fix>> = emptyList(),
+    val zones: List<PrivacyZone> = emptyList(),
+    val photos: List<WebPhoto> = emptyList(),
+    val speed: Boolean = false,
+    val heat: Boolean = false
+)
+
+object MapData {
+    private const val FREE = "https://tiles.openfreemap.org/styles/"
+    private const val OSM = "© OpenStreetMap"
+    const val TILT = 60.0
+    val LAYERS = listOf("zones", "others", "heat", "track", "photos", "ends")
+
+    private fun raster(url: String, max: Int, credit: String) = JSONObject().put("version", 8)
+        .put("sources", JSONObject().put("ground", JSONObject().put("type", "raster").put("tiles", JSONArray().put(url))
+            .put("tileSize", 256).put("maxzoom", max).put("attribution", credit)))
+        .put("layers", JSONArray().put(JSONObject().put("id", "ground").put("type", "raster").put("source", "ground"))).toString()
+
+    fun ground(style: MapStyle, dark: Boolean): Style.Builder = when (style) {
+        MapStyle.STREETS -> Style.Builder().fromUri(FREE + if (dark) "dark" else "liberty")
+        MapStyle.TERRAIN -> Style.Builder().fromJson(raster("https://tile.opentopomap.org/{z}/{x}/{y}.png", 17, "$OSM, SRTM · OpenTopoMap (CC BY-SA)"))
+        MapStyle.SATELLITE -> Style.Builder().fromJson(raster("https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg", 13,
+            "EOxCloudless by EOX (Copernicus Sentinel)"))
+    }
+
+    private fun place(lat: Double, lon: Double) = JSONArray().put(lon).put(lat)
+    private fun feature(type: String, coordinates: JSONArray, vararg values: Pair<String, Any>) = JSONObject().put("type", "Feature")
+        .put("properties", JSONObject().apply { values.forEach { put(it.first, it.second) } })
+        .put("geometry", JSONObject().put("type", type).put("coordinates", coordinates))
+    private fun line(fixes: List<Fix>, vararg values: Pair<String, Any>) =
+        feature("LineString", JSONArray().apply { fixes.forEach { put(place(it.lat, it.lon)) } }, *values)
+    private fun collect(features: List<JSONObject>) =
+        JSONObject().put("type", "FeatureCollection").put("features", JSONArray().apply { features.forEach { put(it) } }).toString()
+
+    private fun circle(zone: PrivacyZone) = JSONArray().put(JSONArray().apply {
+        for (i in 0..48) {
+            val a = Math.toRadians(i * 7.5)
+            put(place(zone.lat + Math.toDegrees(zone.radiusMetres * kotlin.math.sin(a) / 6371000.0),
+                zone.lon + Math.toDegrees(zone.radiusMetres * cos(a) / 6371000.0 / cos(Math.toRadians(zone.lat)))))
+        }
+    })
+
+    /** GeoJSON per source. Runs outside the user interface thread. */
+    fun sources(content: MapContent, color: String): Map<String, String> {
+        val track = if (content.speed) speedBands(content.fixes).map { (band, part) -> line(simplify(part), "color" to SPEED_COLORS[band]) }
+            else splitFixes(content.fixes).filter { it.size > 1 }.map { line(simplify(it), "color" to color) }
+        val ways = collect(content.others.map { line(simplify(it)) })
+        val empty = collect(emptyList())
+        return mapOf(
+            "zones" to collect(content.zones.map { feature("Polygon", circle(it)) }),
+            "others" to if (content.heat) empty else ways,
+            "heat" to if (content.heat) ways else empty,
+            "track" to collect(track),
+            "photos" to collect(content.photos.filter { it.lat != null && it.lon != null }.map { feature("Point", place(it.lat!!, it.lon!!), "id" to it.id) }),
+            "ends" to collect(if (content.fixes.isEmpty()) emptyList() else listOfNotNull(
+                feature("Point", content.fixes.first().let { place(it.lat, it.lon) }, "color" to "#0F763E"),
+                content.fixes.last().takeIf { content.fixes.size > 1 }?.let { feature("Point", place(it.lat, it.lon), "color" to "#D97706") }))
+        )
+    }
+
+    fun color(dark: Boolean) = if (dark) "#5CD686" else "#0F763E"
+
+    /** German names first, as on the website. */
+    private fun germanNames(style: Style) = style.layers.filterIsInstance<SymbolLayer>().forEach { layer ->
+        runCatching {
+            if (layer.textField.expression?.toString()?.contains("name") == true) layer.setProperties(PropertyFactory.textField(
+                Expression.coalesce(Expression.get("name:de"), Expression.get("name:latin"), Expression.get("name"))))
+        }
+    }
+
+    fun prepare(context: android.content.Context, style: Style, dark: Boolean) {
+        germanNames(style)
+        runCatching { relief(style) }
+        LAYERS.forEach { if (style.getSource("own-$it") == null) style.addSource(GeoJsonSource("own-$it")) }
+        layers(color(dark)).forEach { style.addLayer(it) }
+        ContextCompat.getDrawable(context, android.R.drawable.ic_menu_camera)?.let { icon ->
+            val size = (30 * context.resources.displayMetrics.density).toInt()
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.drawCircle(size / 2f, size / 2f, size / 2f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0F763E.toInt() })
+            val edge = size / 6
+            icon.mutate().apply { setBounds(edge, edge, size - edge, size - edge); setTint(Color.WHITE) }.draw(canvas)
+            style.addImage("own-photo", bitmap)
+            style.addLayer(SymbolLayer("own-photos", "own-photos").withProperties(
+                PropertyFactory.iconImage("own-photo"), PropertyFactory.iconAllowOverlap(true)))
+        }
+    }
+
+    private fun line(id: String, source: String, color: Expression, width: Float, opacity: Float = 1f, blur: Float = 0f) =
+        LineLayer("own-$id", "own-$source").withProperties(
+            PropertyFactory.lineColor(color), PropertyFactory.lineWidth(width), PropertyFactory.lineOpacity(opacity),
+            PropertyFactory.lineBlur(blur), PropertyFactory.lineCap("round"), PropertyFactory.lineJoin("round"))
+
+    private fun tone(hex: String) = Expression.color(Color.parseColor(hex))
+    private val own = Expression.toColor(Expression.get("color"))
+
+    private fun layers(color: String): List<Layer> = listOf(
+        FillLayer("own-zones", "own-zones").withProperties(PropertyFactory.fillColor(tone("#B42318")),
+            PropertyFactory.fillOpacity(0.16f), PropertyFactory.fillOutlineColor(tone("#B42318"))),
+        line("others", "others", tone(color), 2.2f, 0.55f),
+        // Translucent lines add up: the more often a way was taken, the brighter it glows.
+        line("heat-glow", "heat", tone("#DC2626"), 9f, 0.14f, 6f),
+        line("heat-warm", "heat", tone("#F59E0B"), 4f, 0.22f, 2f),
+        line("heat-core", "heat", tone("#FDE68A"), 1.5f, 0.3f),
+        line("track-edge", "track", tone("#FFFFFF"), 7f),
+        line("track", "track", own, 4.5f),
+        CircleLayer("own-ends", "own-ends").withProperties(PropertyFactory.circleColor(own), PropertyFactory.circleRadius(7f),
+            PropertyFactory.circleStrokeWidth(2.5f), PropertyFactory.circleStrokeColor(tone("#FFFFFF")))
+    )
+
+    /** Shaded relief below the buildings of the street map. */
+    private fun relief(style: Style) {
+        val below = style.layers.firstOrNull { it.id == "building" || it.id == "building-3d" || it is LineLayer }?.id ?: return
+        style.addSource(RasterDemSource("own-heights", TileSet("2.1.0", "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png").apply {
+            encoding = "terrarium"; setMaxZoom(13f); attribution = "Höhen: Mapzen, SRTM"
+        }, 256))
+        style.addLayerBelow(HillshadeLayer("own-relief", "own-heights").withProperties(PropertyFactory.hillshadeExaggeration(0.3f)), below)
+    }
+
+    fun bounds(fixes: List<Fix>): LatLngBounds? = if (fixes.isEmpty()) null else
+        LatLngBounds.from(fixes.maxOf { it.lat }, fixes.maxOf { it.lon }, fixes.minOf { it.lat }, fixes.minOf { it.lon })
+}
+
+/** A phone without working graphics shows a line of text instead of ending the app. */
+private fun create(context: android.content.Context): MapView? = try {
+    MapLibre.getInstance(context)
+    MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true).compassGravity(Gravity.TOP or Gravity.START)
+        .camera(CameraPosition.Builder().target(LatLng(51.2, 10.4)).zoom(4.5).build())
+        .logoEnabled(false).attributionGravity(Gravity.BOTTOM or Gravity.END)).apply { onCreate(null) }
+} catch (_: Throwable) { null }
+
+@SuppressLint("ClickableViewAccessibility")
+@Composable
+fun TrackMap(
+    trackKey: String?,
+    content: MapContent,
+    darkTheme: Boolean,
+    modifier: Modifier = Modifier,
+    style: MapStyle = MapStyle.STREETS,
+    tilted: Boolean = false,
+    follow: Boolean = false,
+    centerTrigger: Int = 0,
+    onPhoto: (WebPhoto) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val view = remember { create(context) }
+    if (view == null) {
+        Box(modifier, contentAlignment = Alignment.Center) { Text("Karte auf diesem Gerät nicht verfügbar", Modifier.padding(16.dp)) }
+        return
+    }
+    var map by remember { mutableStateOf<MapLibreMap?>(null) }
+    var ready by remember { mutableStateOf<Style?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    val touched = remember { longArrayOf(0L) }
+    val photos by rememberUpdatedState(content.photos)
+    val open by rememberUpdatedState(onPhoto)
+
+    DisposableEffect(view) {
+        view.onStart(); view.onResume()
+        // The page around the map scrolls; without this it takes every vertical swipe.
+        view.setOnTouchListener { v, _ -> touched[0] = System.currentTimeMillis(); v.parent?.requestDisallowInterceptTouchEvent(true); false }
+        view.addOnDidFailLoadingMapListener { failed = true }
+        view.getMapAsync { m ->
+            map = m
+            m.addOnMapClickListener { at ->
+                val hit = m.queryRenderedFeatures(m.projection.toScreenLocation(at), "own-photos").firstOrNull()?.getStringProperty("id")
+                photos.firstOrNull { it.id == hit }?.let { open(it); true } ?: false
+            }
+        }
+        onDispose { ready = null; map = null; view.onPause(); view.onStop(); view.onDestroy() }
+    }
+
+    LaunchedEffect(map, style, darkTheme) {
+        ready = null
+        failed = false
+        map?.setStyle(MapData.ground(style, darkTheme)) { loaded -> MapData.prepare(context, loaded, darkTheme); ready = loaded }
+    }
+    // Without a connection the way is still drawn, on an empty ground.
+    LaunchedEffect(failed) {
+        if (failed && ready == null) map?.setStyle(Style.Builder().fromJson("""{"version":8,"sources":{},"layers":[{"id":"bg","type":"background","paint":{"background-color":"${if (darkTheme) "#1B2420" else "#E8EEE9"}"}}]}""")) { loaded ->
+            MapData.prepare(context, loaded, darkTheme); ready = loaded
+        }
+    }
+    LaunchedEffect(ready, content) {
+        val loaded = ready ?: return@LaunchedEffect
+        val data = withContext(Dispatchers.Default) { MapData.sources(content, MapData.color(darkTheme)) }
+        // A change of the ground map in the meantime makes this style useless; the next one gets the data again.
+        runCatching { data.forEach { (name, json) -> loaded.getSourceAs<GeoJsonSource>("own-$name")?.setGeoJson(json) } }
+    }
+    val present = content.fixes.isNotEmpty() || content.others.isNotEmpty()
+    LaunchedEffect(map, trackKey, centerTrigger, present) {
+        val m = map ?: return@LaunchedEffect
+        val box = withContext(Dispatchers.Default) { MapData.bounds(content.fixes.ifEmpty { content.others.flatten() }) } ?: return@LaunchedEffect
+        val edge = (36 * context.resources.displayMetrics.density).toInt()
+        view.post {
+            val around = m.getCameraForLatLngBounds(box, intArrayOf(edge, edge, edge, edge)) ?: return@post
+            m.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(around).zoom(minOf(around.zoom, 16.0)).tilt(if (tilted) MapData.TILT else 0.0).build()))
+        }
+    }
+    LaunchedEffect(map, tilted) {
+        map?.let { it.easeCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(it.cameraPosition).tilt(if (tilted) MapData.TILT else 0.0).build()), 500) }
+    }
+    val last = content.fixes.lastOrNull()
+    LaunchedEffect(last, follow) {
+        val m = map ?: return@LaunchedEffect
+        if (!follow || last == null || System.currentTimeMillis() - touched[0] < 15_000) return@LaunchedEffect
+        val here = LatLng(last.lat, last.lon)
+        if (!m.projection.visibleRegion.latLngBounds.contains(here)) m.easeCamera(CameraUpdateFactory.newLatLng(here), 600)
+    }
+    AndroidView(factory = { view }, modifier = modifier)
+}

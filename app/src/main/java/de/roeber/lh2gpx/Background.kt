@@ -90,6 +90,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, p
                 else Live.send(applicationContext, Tracks.get(applicationContext, web.workspace()), web)
             if (web.autoUpload()) web.uploadFinished()
             web.syncSnapshot()
+            Widgets.refresh(applicationContext)
             Recorder.version.value++
             if (live?.problem == Live.Problem.NETWORK || live?.problem == Live.Problem.LIMIT) again() else Result.success()
         } else Result.success()
