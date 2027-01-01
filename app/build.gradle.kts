@@ -36,7 +36,14 @@ android {
         // Phones use ARM; x86_64 is only for the emulator in the automatic check.
         ndk { abiFilters += if (System.getenv("EMULATOR") == null) listOf("arm64-v8a", "armeabi-v7a") else listOf("x86_64") }
     }
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Maven Central often refuses the large Android jars for the tests (429); this is Google's copy of it.
+        unitTests.all {
+            it.systemProperty("robolectric.dependency.repo.id", "google-maven-central")
+            it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2/")
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

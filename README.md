@@ -47,4 +47,4 @@ Android nimmt ein Update nur mit derselben Signatur an. Die Actions verwenden de
 
 ## Datenschutz
 
-Aufnahmen bleiben in einer privaten Datenbank auf dem Gerät. Übertragen wird erst nach Kopplung und Zustimmung (Live, automatisch oder einzeln), dann mit allen Koordinaten; Privatzonen wendet der Server an. Trennen löscht die Serverkopie und beginnt einen leeren Datenbestand. Den Geräteschlüssel zusätzlich im Webkonto widerrufen. Kartenbilder kommen von OpenFreeMap, OpenTopoMap, EOX und Mapterhorn/AWS; diese Anbieter sehen den abgerufenen Kartenausschnitt.
+Aufnahmen bleiben in einer privaten Datenbank auf dem Gerät. Übertragen wird erst nach Kopplung und Zustimmung (Live, automatisch oder einzeln), dann mit allen Koordinaten; Privatzonen wendet der Server an. Trennen löscht die Serverkopie und beginnt einen leeren Datenbestand. Den Geräteschlüssel zusätzlich im Webkonto widerrufen. Kartenbilder kommen von OpenFreeMap, OpenTopoMap, EOX und AWS (Höhen); diese Anbieter sehen den abgerufenen Kartenausschnitt.
