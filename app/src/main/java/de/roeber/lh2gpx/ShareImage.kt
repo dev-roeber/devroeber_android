@@ -95,7 +95,7 @@ object ShareImage {
             val fits = text.breakText(s, true, width, null)
             canvas.drawText(if (fits < s.length) s.take((fits - 1).coerceAtLeast(0)) + "…" else s, x, y, text)
         }
-        if (ground != null) write("© OpenStreetMap · OpenFreeMap", 16f, MAP - 14f, 20f, 0xCC33413A.toInt())
+        // The credit of the map is already part of the ground picture.
         canvas.drawRect(0f, MAP.toFloat(), WIDTH.toFloat(), HEIGHT.toFloat(), Paint().apply { color = 0xFF0B3D24.toInt() })
         write(title, 56f, MAP + 84f, 52f, Color.WHITE, true)
         write("$date · LH2GPX", 56f, MAP + 134f, 30f, 0xFFC3F4D0.toInt())
