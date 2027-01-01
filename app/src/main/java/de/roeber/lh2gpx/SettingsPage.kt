@@ -506,6 +506,8 @@ fun AccountTab(
             val options = remember { Options(context) }
             var laps by remember { mutableStateOf(options.laps) }
             SwitchRow(if (Units.miles.value) "Jede Meile melden" else "Jeden Kilometer melden", "Kurzer Ton mit deiner Zeit für den letzten Abschnitt.", laps) { laps = it; options.laps = it }
+            var reminder by remember { mutableStateOf(options.reminder) }
+            SwitchRow("An vergessene Aufnahme erinnern", "Fragt nach 60 Min. am selben Ort, ob sie noch laufen soll.", reminder) { reminder = it; options.reminder = it }
         }
         WidgetCard()
     }

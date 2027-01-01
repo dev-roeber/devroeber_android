@@ -197,6 +197,9 @@ fun TrackMap(
     style: MapStyle = MapStyle.STREETS,
     tilted: Boolean = false,
     follow: Boolean = false,
+    /** Like a navigation: the newest point in the middle, the way ahead at the top. Touching the map ends it. */
+    course: Boolean = false,
+    onCourseEnd: () -> Unit = {},
     centerTrigger: Int = 0,
     /** What lies over the map at its edges. The way is framed in the free part. */
     edges: PaddingValues = PaddingValues(0.dp),
@@ -221,11 +224,13 @@ fun TrackMap(
     val touched = remember { longArrayOf(0L, 0L) }
     val photos by rememberUpdatedState(content.photos)
     val open by rememberUpdatedState(onPhoto)
+    val turning by rememberUpdatedState(course)
+    val endCourse by rememberUpdatedState(onCourseEnd)
 
     DisposableEffect(view) {
         view.onStart(); view.onResume()
         // The page around the map scrolls; without this it takes every vertical swipe.
-        view.setOnTouchListener { v, _ -> touched[0] = System.currentTimeMillis(); v.parent?.requestDisallowInterceptTouchEvent(true); false }
+        view.setOnTouchListener { v, event -> touched[0] = System.currentTimeMillis(); if (event.actionMasked == android.view.MotionEvent.ACTION_MOVE && turning) endCourse(); v.parent?.requestDisallowInterceptTouchEvent(true); false }
         view.addOnDidFailLoadingMapListener { failed = true }
         view.getMapAsync { m ->
             map = m
@@ -339,9 +344,16 @@ fun TrackMap(
     val last = content.fixes.lastOrNull()
     LaunchedEffect(last, follow, centerTrigger) {
         val m = map ?: return@LaunchedEffect
-        if (!follow || flight != null || last == null || System.currentTimeMillis() - touched[0] < 15_000) return@LaunchedEffect
+        if (!follow || course || flight != null || last == null || System.currentTimeMillis() - touched[0] < 15_000) return@LaunchedEffect
         val here = LatLng(last.lat, last.lon)
         if (!m.projection.visibleRegion.latLngBounds.contains(here)) m.easeCamera(CameraUpdateFactory.newLatLng(here), 600)
+    }
+    LaunchedEffect(map, last, course) {
+        val m = map ?: return@LaunchedEffect
+        if (!course || last == null) return@LaunchedEffect
+        val next = CameraPosition.Builder().target(LatLng(last.lat, last.lon)).zoom(16.5).tilt(MapData.TILT)
+            .bearing(courseOf(content.fixes) ?: m.cameraPosition.bearing)
+        m.easeCamera(CameraUpdateFactory.newCameraPosition(next.build()), if (still(context)) 1 else 1200)
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())

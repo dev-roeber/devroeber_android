@@ -82,6 +82,11 @@ class ScreensTest {
         waitFor("Jede Sekunde. Braucht am meisten Akku.")
         rule.onNodeWithText("Sport").performClick()
         back()
+        Recorder.ended.value = Tracks.get(RuntimeEnvironment.getApplication(), "initial").infos().single().id
+        waitFor("Geschafft!")
+        rule.mainClock.advanceTimeBy(3000)
+        rule.onNodeWithText("Fertig").performClick()
+        rule.waitForIdle()
         tab("Karte")
         waitFor("Abfliegen")
         picture("karte")

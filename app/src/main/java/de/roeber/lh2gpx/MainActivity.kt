@@ -123,6 +123,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -134,7 +135,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 
-private class AccountState(val linked: Boolean, val snapshot: SyncSnapshot, val wlanOnly: Boolean, val liveSend: Boolean, val autoUpload: Boolean?)
+private class AccountState(val linked: Boolean, val snapshot: SyncSnapshot, val wlanOnly: Boolean, val liveSend: Boolean, val autoUpload: Boolean?, val years: List<Int>)
 private class LocalState(val owner: String, val tracks: List<TrackInfo>, val id: String?, val fixes: List<Fix>)
 
 class MainActivity : ComponentActivity() {
@@ -362,7 +363,7 @@ class MainActivity : ComponentActivity() {
                 runCatching {
                     val web = Web(applicationContext)
                     val snap = web.savedSnapshot()
-                    AccountState(web.linked(), snap, web.wlanOnly(), web.liveSendEnabled(), web.autoUploadChoice())
+                    AccountState(web.linked(), snap, web.wlanOnly(), web.liveSendEnabled(), web.autoUploadChoice(), web.savedStats(0)?.years.orEmpty().mapNotNull { it.first.toIntOrNull() }.reversed())
                 }.getOrNull()
             } ?: return@LaunchedEffect
             linked = state.linked
@@ -373,12 +374,14 @@ class MainActivity : ComponentActivity() {
             wlanOnly = state.wlanOnly
             liveSend = state.liveSend
             autoUpload = state.autoUpload
+            if (state.years.isNotEmpty() || !linked) statYears = state.years
         }
 
         // Recordings: only new points are read. The whole track per point made long recordings stall.
         val shown = if (tab == 0) null else selection
         LaunchedEffect(shown, tab == 0, accountRevision) {
-            Recorder.version.collect {
+            // Nothing is read while the screen is off; coming back reads what was added meanwhile.
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { Recorder.version.collect {
                 val before = fixes
                 val known = current
                 val result = withContext(Dispatchers.IO) {
@@ -402,7 +405,7 @@ class MainActivity : ComponentActivity() {
                 list = result.tracks
                 current = result.id
                 fixes = result.fixes
-            }
+            } }
         }
 
         var notices by remember { mutableStateOf(emptyList<Notice>()) }
@@ -421,6 +424,20 @@ class MainActivity : ComponentActivity() {
                 "track" -> { list.firstOrNull { it.id == target }?.let { selection = it.id }; tab = 2 }
                 else -> { section = Section.NOTICES; tab = 3 }
             }
+        }
+        val endedId by Recorder.ended.collectAsState()
+        list.firstOrNull { it.id == endedId && it.finished }?.let { info ->
+            fun done(name: String) {
+                Recorder.ended.value = null
+                if (name.trim() != info.name.orEmpty()) scope.launch(Dispatchers.IO) {
+                    runCatching { Tracks.get(applicationContext, owner).rename(info.id, name); Background.syncSoon(applicationContext) }
+                    Recorder.version.value++
+                }
+            }
+            FinishSheet(info, owner, onClose = ::done, onMap = { done(it); selection = info.id; shownDay = null; tab = 1 }, onDelete = {
+                Recorder.ended.value = null
+                scope.launch(Dispatchers.IO) { runCatching { Tracks.get(applicationContext, owner).delete(info.id) }; Recorder.version.value++ }
+            })
         }
         val wantedDay by openDay.collectAsState()
         LaunchedEffect(wantedDay) { wantedDay?.let { shownDay = it; tab = 1; openDay.value = null } }
@@ -493,6 +510,7 @@ class MainActivity : ComponentActivity() {
                         zones = zones,
                         photos = photos,
                         webTracks = webTracks,
+                        statYears = statYears,
                         selectedWebTrack = selectedWebTrack,
                         webTrackFixes = webTrackFixes,
                         webTrackLoading = webTrackLoading,

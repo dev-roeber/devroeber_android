@@ -200,8 +200,8 @@ fun RecordingTab(
 /** Clock, distance and what is measured right now. */
 @Composable
 private fun RecordingHero(running: Session?, active: Boolean, paused: Boolean, message: String, distance: Double, durationSec: Long, fixes: List<Fix>) {
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(running) { while (running != null) { now = System.currentTimeMillis(); delay(1000 - now % 1000) } }
+    val now = clock(running != null)
+    val standing by Recorder.standing.collectAsState()
     val pulse = if (active && !paused) rememberInfiniteTransition(label = "pulse").animateFloat(0.25f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "dot").value else 1f
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(listOf(GelaendeColors.HeroStart, GelaendeColors.HeroEnd)))) {
         // Contour lines, like on a hiking map.
@@ -216,12 +216,12 @@ private fun RecordingHero(running: Session?, active: Boolean, paused: Boolean, m
             }
             Text(running?.let { stopwatch(it.elapsed(now)) } ?: formatDistance(counted(distance)),
                 style = MaterialTheme.typography.displayMedium.copy(fontFeatureSettings = "tnum"), fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
-            Text(message, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFD5EDE0))
+            Text(if (active && !paused && standing) "Du stehst. Weiter geht es, sobald du losgehst." else message, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFD5EDE0))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 if (active) {
-                    val last = fixes.lastOrNull()?.takeIf { now - it.time < 60_000 && !paused }
+                    val last = fixes.lastOrNull()?.takeIf { now - it.time < (if (standing) 180_000 else 60_000) && !paused }
                     HeroMetric("Strecke", formatDistance(counted(distance)))
-                    HeroMetric("Tempo", last?.speed?.let { formatSpeed(it.toDouble()) } ?: "–")
+                    HeroMetric("Tempo", if (active && !paused && standing) formatSpeed(0.0) else last?.speed?.let { formatSpeed(it.toDouble()) } ?: "–")
                     HeroMetric("Höhe", last?.altitude?.let { formatHeight(it) } ?: "–")
                 } else if (fixes.isNotEmpty()) {
                     HeroMetric("Dauer", formatDuration(durationSec))

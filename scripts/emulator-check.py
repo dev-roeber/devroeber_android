@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drives the optimised app in an Android emulator: record, pause, kill, continue, stop, every page.
 Usage: emulator-check.py APK FOLDER_FOR_PICTURES"""
-import pathlib, re, subprocess, sys, time
+import pathlib, random, re, subprocess, sys, time
 import xml.etree.ElementTree as ET
 
 APK, OUT = sys.argv[1], pathlib.Path(sys.argv[2])
@@ -77,6 +77,17 @@ def walk(n):
         time.sleep(1)
 
 
+def wobble(seconds):
+    """A phone that lies still while GPS wanders around it."""
+    for _ in range(seconds):
+        adb("emu", "geo", "fix", f"{8.0 + step * 0.0002 + random.uniform(-1, 1) * 0.0001:.6f}", f"{lat + random.uniform(-1, 1) * 0.00006:.6f}", "50")
+        time.sleep(1)
+
+
+def metres():
+    return float(shell(f"sqlite3 /data/data/{APP}/databases/tracks.db 'SELECT metres FROM tracks ORDER BY last DESC LIMIT 1'", check=False).strip() or 0)
+
+
 def pid():
     return shell(f"pidof {APP}", check=False).strip()
 
@@ -127,9 +138,19 @@ walk(25)
 after = points()
 print("Pause:", held, "vor/nach Abbruch:", before, after)
 picture("3b-fortgesetzt")
+wobble(80)
+lying = metres()
+wobble(60)
+jitter = metres() - lying
+print(f"Im Stillstand gezählt: {jitter:.1f} m")
+picture("3b2-steht")
 tap("Karte", exact=True)
 time.sleep(10)
 picture("3c-karte-aufnahme")
+tap("Mitdrehen", exact=True)
+walk(30)
+time.sleep(5)
+picture("3c2-mitdrehen")
 shell("cmd statusbar expand-notifications")
 time.sleep(3)
 picture("3d-mitteilung")
@@ -137,6 +158,10 @@ shell("cmd statusbar collapse")
 time.sleep(1)
 tap("Aufnahme", exact=True)
 tap("Beenden", exact=True)
+find("Geschafft!")
+time.sleep(4)
+picture("3e-geschafft")
+tap("Fertig", exact=True)
 time.sleep(2)
 
 tap("Karte", exact=True)
@@ -249,6 +274,7 @@ log = adb("logcat", "-d").decode(errors="replace")
 (OUT / "logcat.txt").write_text("\n".join(l for l in log.splitlines() if "lh2gpx" in l.lower() or "AndroidRuntime" in l or "maplibre" in l.lower() or "Mbgl" in l))
 if re.search(r"FATAL EXCEPTION[\s\S]{0,400}" + re.escape(APP), log) or f">>> {APP} <<<" in log:
     raise SystemExit("Die App ist abgestürzt, siehe logcat.txt")
+assert jitter < 5, "Zittern im Stillstand zählt als Strecke"
 if None not in (first, held, before, after):
     assert first[0] >= 2, "keine Punkte aufgezeichnet"
     assert held[0] <= first[0] + 2, "Punkte trotz Pause"

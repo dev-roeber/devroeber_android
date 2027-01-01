@@ -38,6 +38,18 @@ class DaysTest {
         assertEquals(LocalDate.parse("2026-12-28"), DayBook.weekStart(LocalDate.parse("2027-01-01")))
     }
 
+    @Test fun anImportOfManyYearsIsACollection() {
+        fun at(day: String) = LocalDate.parse(day).atStartOfDay(berlin).toInstant().toEpochMilli()
+        val import = WebTrack("a", at("2014-05-01"), at("2022-08-01"), 300_000)
+        val walk = WebTrack("b", at("2026-03-01"), at("2026-03-02"), 100)
+        assertEquals(listOf(2026) + (2022 downTo 2014), yearsOf(listOf(import, walk), emptyList(), emptyList(), berlin))
+        assertEquals(listOf(2026, 2022, 2014), yearsOf(listOf(import, walk), emptyList(), listOf(2022, 2014), berlin))
+        // A recording of this phone from that time is not part of the import.
+        val own = TrackInfo("c", null, at("2020-01-01"), at("2020-01-02"), 10, 1.0, 0.0, true, 0)
+        assertEquals(null, listOf(import).covering(own))
+        assertEquals("2014 bis 2022", Way.of(import).title)
+    }
+
     @Test fun splitsCountOnlyMotion() {
         val first = way(91) // 1000.8 m in 900 s
         val rest = (1..12).map { first.last().copy(time = first.last().time + it * 60_000L) }

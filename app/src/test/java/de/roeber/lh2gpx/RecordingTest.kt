@@ -134,9 +134,10 @@ class RecordingTest {
         val second = Robolectric.buildService(Recorder::class.java).create()
         second.get().onStartCommand(null, 0, 1)
         idle()
-        repeat(2) { measure(3 + it) }
+        // Leaving the first place needs two positions, the first of them is kept as well.
+        repeat(3) { measure(3 + it) }
         val info = tracks.infos().single()
-        assertEquals(5, info.points)
+        assertEquals(6, info.points)
         assertFalse(info.finished)
 
         second.get().onStartCommand(Intent(app, Recorder::class.java).setAction("stop"), 0, 2)

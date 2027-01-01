@@ -34,6 +34,10 @@ class Options(context: Context) {
     var laps: Boolean
         get() = prefs.getBoolean("laps", false)
         set(value) = prefs.edit().putBoolean("laps", value).apply()
+    /** Asks after an hour at one place whether the recording should go on. */
+    var reminder: Boolean
+        get() = prefs.getBoolean("reminder", true)
+        set(value) = prefs.edit().putBoolean("reminder", value).apply()
     /** After a recording was ended by hand the app stays quiet for a while. */
     var asked: Long
         get() = prefs.getLong("asked", 0L)
@@ -43,7 +47,11 @@ class Options(context: Context) {
         set(value) = prefs.edit().putLong("stopped", value).apply()
 }
 
-/** Notices when the phone rests, so that GPS may pause, and since when. Times come from the monotonic clock. */
+/**
+ * Tells standing still from moving. GPS wanders by many metres in a room; none of that is a way.
+ * Same rule as the iOS app. While [still] the place in [anchor] is stored, so a slow walk loses nothing:
+ * its way is measured from there. After three minutes GPS may pause ([resting]). Times come from the monotonic clock.
+ */
 class Rest {
     companion object {
         const val AFTER_MS = 180_000L
@@ -52,26 +60,83 @@ class Rest {
         const val SECONDS_WITHOUT_SENSOR = 30
         /** An automatically started recording ends after this time without movement. */
         const val END_MS = 1_200_000L
+        /** After this time at one place the app asks whether a recording was forgotten. */
+        const val FORGOTTEN_MS = 3_600_000L
+        const val STILL_MS = 60_000L
+        const val WALK = 0.35
+        const val FAST = 3.0
+        const val VAGUE = 25f
+        /** Assumed error of a speed that comes without one. */
+        const val SPEED_ERROR = 1f
+        /** So many steps since the kept place mean walking, fewer may be a phone that was picked up. */
+        const val STEPS = 8
     }
 
     var resting = false; private set
-    /** Where the phone rests. */
+    /** A recording begins at a standstill. */
+    var still = true; private set
+    /** Where the phone stands, or the last place from which it clearly got away. */
     var anchor: Fix? = null; private set
+    /** When the phone was last seen at the kept place. */
+    var seen: Fix? = null; private set
     private var since = 0L
+    /** Since when it stands, not reset by a phone that is only picked up. */
+    private var stood = 0L
+    private var at = 0L
+    private var outside = 0
+    private var sure = 0.0
+    private var walked = 0
+
+    /** The last position was away from the kept place, the next one decides. */
+    val leaving get() = outside > 0
 
     fun idle(now: Long) = now - since
 
-    /** Movement felt by the motion sensor, or the start. */
-    fun wake(now: Long) { resting = false; anchor = null; since = now }
+    fun standing(now: Long) = now - if (still) stood else since
 
-    fun add(fix: Fix, now: Long) {
-        val from = anchor
-        val moved = from == null ||
-            haversineMetres(from.lat, from.lon, fix.lat, fix.lon) > maxOf(25f, from.accuracy + fix.accuracy) ||
-            (fix.speed ?: 0f) > 1.2f && fix.accuracy <= 20f
-        if (from == null) anchor = fix
-        else if (moved) { anchor = fix; since = now; resting = false }
-        else if (now - since >= AFTER_MS) resting = true
+    /** A speed measured indoors, where the place is vague too, proves nothing. */
+    private fun goes(fix: Fix) = sure >= WALK && fix.accuracy <= VAGUE
+
+    /** Least distance to the point before. Without a sure speed a step inside the error of GPS is no way. */
+    fun spacing(fix: Fix): Float = if (still) 1f else if (goes(fix)) 0f else fix.accuracy
+
+    /** Movement felt by the motion sensor: GPS runs at full speed again, the kept place stays until the phone has left it. */
+    fun wake(now: Long) { resting = false; since = now }
+
+    /** The start, or the end of a pause. */
+    fun begin(now: Long) { wake(now); stood = now; still = true; anchor = null; seen = null; outside = 0; sure = 0.0; walked = 0; at = now }
+
+    /** [speedError] as GPS reports it, [steps] since the position before. True when the phone has just left its place. */
+    fun add(fix: Fix, now: Long, speedError: Float? = null, steps: Int? = null): Boolean {
+        val late = now - at > 20_000L
+        // Smoothed over ten seconds, however often GPS reports.
+        val share = 1 - kotlin.math.exp(-(now - at).coerceAtLeast(0) / 10_000.0)
+        at = now
+        sure += share * (((fix.speed ?: 0f) - (speedError ?: SPEED_ERROR)).coerceAtLeast(0f) - sure)
+        walked += steps ?: 0
+        val from = anchor ?: run { anchor = fix; seen = fix; return false }
+        val away = haversineMetres(from.lat, from.lon, fix.lat, fix.lon)
+        val both = from.accuracy + fix.accuracy
+        val beyond = away > maxOf(10f, both)
+        val goes = goes(fix)
+        if (!still) {
+            // Where steps are counted, a place that only wanders does not keep the recording in motion.
+            val onward = beyond && (steps == null || walked >= STEPS) || away > maxOf(50f, 2 * both)
+            if (onward || goes) { since = now; if (beyond) { anchor = fix; walked = 0 } }
+            else if (now - since >= STILL_MS) { still = true; stood = since; outside = 0; walked = 0; anchor = fix; seen = fix }
+            return false
+        }
+        val left = beyond && (goes || walked >= STEPS) || away > maxOf(50f, 2 * both)
+        val fast = sure >= FAST && away > maxOf(5f, fix.accuracy)
+        outside = if (left || fast) outside + 1 else 0
+        if (fast || outside >= 2 || outside == 1 && late) {
+            still = false; resting = false; since = now; outside = 0; walked = 0; anchor = fix
+            return true
+        }
+        // Perhaps on the way: the next position should come soon.
+        if (outside == 1) wake(now) else { seen = fix; if (!beyond) walked = 0 }
+        if (now - since >= AFTER_MS) resting = true
+        return false
     }
 
     /** No position at all, for example indoors: searching at full speed would only cost battery. */

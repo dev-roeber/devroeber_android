@@ -62,6 +62,7 @@ fun MapPage(
     zones: List<PrivacyZone>,
     photos: List<WebPhoto>,
     webTracks: List<WebTrack>,
+    statYears: List<Int>,
     selectedWebTrack: String?,
     webTrackFixes: List<Fix>,
     webTrackLoading: Boolean,
@@ -90,7 +91,7 @@ fun MapPage(
     var showZones by remember { mutableStateOf(prefs.getBoolean("map_zones", true)) }
     var style by remember { mutableStateOf(MapStyle.entries.getOrElse(prefs.getInt("map_style", 0)) { MapStyle.STREETS }) }
     var year by rememberSaveable { mutableIntStateOf(0) }
-    val years = remember(webTracks, list.size) { (webTracks.map { it.first } + list.map { it.started }).map { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).year }.distinct().sortedDescending() }
+    val years = remember(webTracks, list.size, statYears) { yearsOf(webTracks, list, statYears) }
     val chosenYear = if (year in years) year else 0
 
     var overview by remember { mutableStateOf(emptyList<List<Fix>>()) }
@@ -115,6 +116,9 @@ fun MapPage(
     var finger by remember(key) { mutableStateOf<Double?>(null) }
     var flying by remember(key) { mutableStateOf<FlightState?>(null) }
     var center by remember { mutableIntStateOf(0) }
+    /** The map turns with the owner while recording. */
+    var course by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(live) { if (!live) course = false }
     var me by remember { mutableStateOf<Fix?>(null) }
     var searching by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf("") }
@@ -123,6 +127,24 @@ fun MapPage(
     var layers by remember { mutableStateOf(false) }
 
     DisposableEffect(flying != null) { onFlying(flying != null); onDispose { onFlying(false) } }
+    var missing by remember { mutableIntStateOf(0) }
+    var fetching by remember { mutableStateOf(false) }
+    LaunchedEffect(linked, revision, webTracks) { missing = if (linked) withContext(Dispatchers.IO) { runCatching { Web(context).missing() }.getOrDefault(0) } else 0 }
+    fun fetch() {
+        if (fetching) return
+        fetching = true
+        scope.launch {
+            val error = withContext(Dispatchers.IO) {
+                try { Web(context).syncSnapshot(anyNetwork = true); null }
+                catch (e: WebError) { formatApiError(e.status) }
+                catch (e: IllegalStateException) { e.message }
+                catch (_: Exception) { "Keine Verbindung zum Webkonto." }
+            }
+            fetching = false
+            if (error != null) hint = error
+            onRenamed()
+        }
+    }
     LaunchedEffect(hint) { if (hint.isNotEmpty()) { delay(5000); hint = "" } }
 
     fun locate() {
@@ -194,7 +216,7 @@ fun MapPage(
         val map: @Composable (PaddingValues) -> Unit = { edges ->
             Box(Modifier.fillMaxSize()) {
                 TrackMap(
-                    trackKey = key, content = content, style = style, darkTheme = darkTheme, tilted = tilted, follow = live, centerTrigger = center,
+                    trackKey = key, content = content, style = style, darkTheme = darkTheme, tilted = tilted, follow = live, course = course && live, onCourseEnd = { course = false }, centerTrigger = center,
                     edges = edges, me = me, marker = finger?.let { m -> along?.at(m) }, flight = flying?.flight, flightAt = { flying?.at?.doubleValue ?: 0.0 },
                     onPhoto = { openPhoto = it }, modifier = Modifier.fillMaxSize()
                 )
@@ -210,8 +232,17 @@ fun MapPage(
                             MapButton(Icons.Filled.MyLocation, "Mein Standort", searching) {
                                 if (Recorder.permitted(context)) locate() else allow.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
                             }
-                            MapButton(Icons.Filled.ZoomOutMap, "Ganz zeigen") { center++ }
+                            if (live) MapButton(Icons.Filled.Navigation, if (course) "Mitdrehen beenden" else "Mitdrehen", course) { course = !course; if (!course) center++ }
+                            MapButton(Icons.Filled.ZoomOutMap, "Ganz zeigen") { course = false; center++ }
                         }
+                    }
+                }
+                if (missing > 0 && place >= 1 && flying == null) Surface(
+                    Modifier.align(Alignment.TopStart).padding(top = topInset + 70.dp, start = 12.dp, end = 74.dp), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f), shadowElevation = 4.dp
+                ) {
+                    Row(Modifier.padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (fetching) "Wird geladen …" else if (missing == 1) "1 Strecke noch nicht geladen" else "$missing Strecken noch nicht geladen", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = ::fetch, enabled = !fetching) { Text("Jetzt laden") }
                     }
                 }
                 if (hint.isNotEmpty()) Surface(Modifier.align(Alignment.Center).padding(24.dp), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.inverseSurface) {
@@ -278,7 +309,9 @@ fun MapPage(
             })
         ) { id ->
             picking = false
-            if (part == 1) { show(1); onSelectWebTrack(id) } else { show(0); onSelect(id) }
+            val import = webTracks.firstOrNull { part == 1 && it.id == id && it.collection }
+            if (import != null) { year = Instant.ofEpochMilli(import.last).atZone(ZoneId.systemDefault()).year; show(2) }
+            else if (part == 1) { show(1); onSelectWebTrack(id) } else { show(0); onSelect(id) }
         }
     }
     if (layers) LayerSheet(
@@ -333,15 +366,15 @@ private fun LiveBar(metres: Double, paused: Boolean, fixes: List<Fix>) {
     val context = LocalContext.current
     val screen = LocalView.current
     val running by Recorder.running.collectAsState()
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(running) { while (running != null) { now = System.currentTimeMillis(); delay(1000 - now % 1000) } }
+    val now = clock(running != null)
+    val standing by Recorder.standing.collectAsState()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(Modifier.weight(1f)) {
             Text(running?.let { stopwatch(it.elapsed(now)) } ?: "–", style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"), fontWeight = FontWeight.Bold)
-            Text(if (paused) "Pausiert" else "Aufnahme läuft", style = MaterialTheme.typography.bodySmall, color = if (paused) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
+            Text(if (paused) "Pausiert" else if (standing) "Du stehst" else "Aufnahme läuft", style = MaterialTheme.typography.bodySmall, color = if (paused) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
         }
         Figure("Strecke", formatDistance(counted(metres)))
-        Figure("Tempo", fixes.lastOrNull()?.takeIf { now - it.time < 60_000 && !paused }?.speed?.let { formatSpeed(it.toDouble()) } ?: "–")
+        Figure("Tempo", if (standing && !paused) formatSpeed(0.0) else fixes.lastOrNull()?.takeIf { now - it.time < 60_000 && !paused }?.speed?.let { formatSpeed(it.toDouble()) } ?: "–")
         FilledIconButton(onClick = { tick(screen); Recorder.pause(context, !paused) }, Modifier.size(48.dp)) {
             Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, contentDescription = if (paused) "Weiter" else "Pause")
         }

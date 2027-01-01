@@ -53,15 +53,23 @@ class FixFilter(private val seconds: Int, private val metres: Float, var last: F
     var interval = seconds
 
     /** [ageMs] and [nowMs] come from the monotonic clock, so a wrong device clock loses no points. */
-    fun take(fix: Fix, ageMs: Long, nowMs: Long, gps: Boolean = true): Boolean {
+    fun take(fix: Fix, ageMs: Long, nowMs: Long, gps: Boolean = true) = usable(fix, ageMs, nowMs, gps) && spaced(fix)
+
+    /** Fresh, precise enough and from the better source. */
+    fun usable(fix: Fix, ageMs: Long, nowMs: Long, gps: Boolean): Boolean {
         if (!fix.valid || ageMs > MAX_AGE_MS) return false
         if (gps) lastGps = nowMs
         else if (fix.accuracy > FALLBACK_ACCURACY || nowMs - lastGps < maxOf(30_000L, interval * 3000L)) return false
+        return true
+    }
+
+    /** Far enough from the point before, in time and place. A phone at a standstill only needs a sign now and then. */
+    fun spaced(fix: Fix, least: Float = 0f): Boolean {
         val previous = last
         if (previous != null) {
             val waited = fix.time - previous.time
             if (waited < minimum) return false
-            if (waited < REST_MS && haversineMetres(previous.lat, previous.lon, fix.lat, fix.lon) < metres) return false
+            if (waited < REST_MS && haversineMetres(previous.lat, previous.lon, fix.lat, fix.lon) < maxOf(metres, least)) return false
         }
         last = fix
         return true

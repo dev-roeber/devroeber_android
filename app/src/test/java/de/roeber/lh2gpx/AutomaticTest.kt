@@ -49,18 +49,74 @@ class AutomaticTest {
     }
 
     @Test fun restNeedsTimeAndEndsWithMovement() {
-        val rest = Rest().apply { wake(0) }
+        val rest = Rest().apply { begin(0) }
         fun at(s: Int, metres: Double, speed: Float = 0f) = rest.add(Fix(s * 1000L, 53.0 + metres / 111_195, 8.0, 8f, speed = speed), s * 1000L)
         for (s in 0..170 step 10) at(s, (s % 20).toDouble())
         assertFalse(rest.resting)
         at(190, 5.0)
         assertTrue(rest.resting)
-        at(250, 60.0)
-        assertFalse(rest.resting)
+        assertTrue(at(250, 60.0))
+        assertFalse(rest.resting || rest.still)
         rest.silent(250_000L + Rest.SILENT_MS)
         assertTrue(rest.resting)
         rest.wake(600_000)
         assertFalse(rest.resting)
+    }
+
+    /** What a recording would store, in metres and seconds of movement. */
+    private fun recorded(seconds: Int, every: Int, steps: Boolean, speed: Double, error: Double, place: (Int) -> Pair<Double, Double>): Pair<Double, Long> {
+        val random = java.util.Random(7)
+        val rest = Rest().apply { begin(0) }
+        val filter = FixFilter(every, 10f)
+        val out = mutableListOf<Fix>()
+        var x = 0.0; var y = 0.0
+        for (s in 0..seconds step every) {
+            // Errors of GPS hang together. Two of three lie inside the reported accuracy.
+            x = 0.8 * x + random.nextGaussian() * error * 0.4; y = 0.8 * y + random.nextGaussian() * error * 0.4
+            val (east, north) = place(s)
+            val fix = Fix(s * 1000L, 53.0 + (north + y) / 111_195, 8.0 + (east + x) / 66_900, error.toFloat(),
+                speed = (speed + kotlin.math.abs(random.nextGaussian()) * error / 15).toFloat())
+            val stood = rest.seen
+            val left = rest.add(fix, s * 1000L, (error / 10).toFloat(), if (steps) (speed * every * 1.6).toInt() else null)
+            val before = filter.last
+            if (left && stood != null && before != null && stood.time > before.time) before.copy(time = stood.time).let { filter.last = it; out += it }
+            val kept = rest.anchor?.takeIf { rest.still }?.let { fix.copy(lat = it.lat, lon = it.lon) } ?: fix
+            if (filter.spaced(kept, rest.spacing(fix))) out += kept
+        }
+        return Summary.of(out).metres to movingSeconds(out)
+    }
+
+    @Test fun aPhoneLyingInARoomGoesNowhere() {
+        for (error in listOf(8.0, 15.0, 30.0)) for (every in listOf(1, 3, 10)) for (steps in listOf(true, false)) {
+            val (metres, moving) = recorded(660, every, steps, 0.0, error) { 0.0 to 0.0 }
+            assertTrue("$error $every: $metres m", metres < 15)
+            assertTrue(moving < 30)
+        }
+    }
+
+    @Test fun aSlowWalkKeepsItsWay() {
+        for (steps in listOf(true, false)) for (every in listOf(3, 10, 30)) {
+            // 2 km/h for 20 minutes after two minutes of standing
+            val (metres, _) = recorded(1320, every, steps, 0.56, 5.0) { s -> 0.0 to (s - 120).coerceAtLeast(0) * 0.56 }
+            assertEquals(672.0, metres, 672 * 0.25)
+        }
+    }
+
+    @Test fun anHourAtOnePlaceIsNoticedEvenWhenThePhoneIsPickedUp() {
+        val rest = Rest().apply { begin(0) }
+        for (s in 0..3600 step 60) { rest.add(Fix(s * 1000L, 53.0, 8.0, 8f), s * 1000L); if (s == 1800) rest.wake(s * 1000L) }
+        assertTrue(rest.standing(3_600_000L) >= Rest.FORGOTTEN_MS)
+        assertTrue(rest.idle(3_600_000L) < Rest.FORGOTTEN_MS)
+    }
+
+    @Test fun recordsAndCourse() {
+        val days = listOf("2026-02-27" to 5000.0, "2026-02-28" to 9000.0, "2026-03-01" to 400.0, "2026-03-02" to 100.0, "2026-03-05" to 800.0).map { DaySum(it.first, it.second, 60, it.second / 100) }
+        Records.of(days)!!.let { assertEquals("2026-02-28", it.longest.day); assertEquals(3, it.streak); assertEquals("2026-03-01", it.streakEnd) }
+        assertEquals(null, Records.of(emptyList()))
+        val east = (0..5).map { Fix(it * 1000L, 53.0, 8.0 + it * 0.0002, 5f) }
+        assertEquals(90.0, courseOf(east)!!, 0.5)
+        assertEquals(null, courseOf(east.take(2)))
+        assertEquals(null, makerHint("Google"))
     }
 
     @Test fun gapsKeepTheirCauseAndOldHolesAreFound() {

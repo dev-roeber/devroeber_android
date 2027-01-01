@@ -359,12 +359,15 @@ open class Web(context: Context) {
         }
     }
 
-    fun syncSnapshot(onProgress: (SyncLiveProgress) -> Unit = {}): SyncSnapshot = synchronized(syncLock) {
+    fun missing(): Int = if (linked()) Mirror.get(appContext, workspace()).missing() else 0
+
+    /** [anyNetwork]: once over mobile data, because the owner has just asked for it. */
+    fun syncSnapshot(anyNetwork: Boolean = false, onProgress: (SyncLiveProgress) -> Unit = {}): SyncSnapshot = synchronized(syncLock) {
         val owner = workspace()
         val token = checkNotNull(store.getString("key", null))
         fun checkOwner() {
             check(workspace() == owner && store.getString("key", null) == token)
-            check(!wlanOnly() || isWifiConnected()) { "Nur im WLAN erlaubt. Bitte mit WLAN verbinden oder die Regel ausschalten." }
+            check(anyNetwork || !wlanOnly() || isWifiConnected()) { "Nur im WLAN erlaubt. Bitte mit WLAN verbinden oder die Regel ausschalten." }
         }
         var pages = 0
         var trackPages = 0
