@@ -160,7 +160,7 @@ object Notices {
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("notice", notice.key), flags)
         val drop = PendingIntent.getBroadcast(context, notice.key.hashCode(), Intent(context, NoticeReceiver::class.java).putExtra("notice", notice.key), flags)
         runCatching {
-            manager.notify(notice.key, ID, NotificationCompat.Builder(context, CHANNEL).setSmallIcon(android.R.drawable.ic_menu_recent_history)
+            manager.notify(notice.key, ID, NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_stat_route)
                 .setContentTitle(notice.title).setContentText(notice.body).setStyle(NotificationCompat.BigTextStyle().bigText(notice.body))
                 .setWhen(notice.due).setShowWhen(true).setAutoCancel(true).setContentIntent(open).setDeleteIntent(drop).build())
         }
