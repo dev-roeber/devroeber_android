@@ -174,7 +174,7 @@ fun PeriodHead(title: String, text: String, older: (() -> Unit)?, newer: (() -> 
 
 @Composable
 fun PeriodChips(chosen: Period.Kind, modifier: Modifier = Modifier, onKind: (Period.Kind) -> Unit) = Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    Period.Kind.entries.forEach { k -> FilterChip(k == chosen, { onKind(k) }, { Text(k.title) }) }
+    Period.Kind.entries.forEach { k -> FilterChip(k == chosen, { onKind(k) }, { Text(if (k == Period.Kind.ALL) "Alle" else k.title) }) }
 }
 
 /** Years, months or days that have ways. */

@@ -54,9 +54,7 @@ data class MapContent(
     val speed: Boolean = false,
     val heat: Boolean = false,
     /** Every year in a colour of its own. */
-    val byYear: Boolean = false,
-    /** Tapped points of the measuring tool. */
-    val measure: List<Fix> = emptyList()
+    val byYear: Boolean = false
 )
 
 object MapData {
@@ -78,6 +76,7 @@ object MapData {
     }
 
     fun point(lat: Double, lon: Double) = feature("Point", place(lat, lon)).toString()
+    fun measured(points: List<Fix>) = collect(points.map { feature("Point", place(it.lat, it.lon)) } + (if (points.size > 1) listOf(line(points)) else emptyList()))
     fun lines(parts: List<List<Fix>>) = collect(parts.map { line(simplify(it, 5.0, 300)) })
     val nothing = collect(emptyList())
 
@@ -110,7 +109,6 @@ object MapData {
             "heat" to if (content.heat) ways else empty,
             "track" to collect(track),
             "photos" to collect(content.photos.filter { it.lat != null && it.lon != null }.map { feature("Point", place(it.lat!!, it.lon!!), "id" to it.id) }),
-            "measure" to collect(content.measure.map { feature("Point", place(it.lat, it.lon)) } + (if (content.measure.size > 1) listOf(line(content.measure)) else emptyList())),
             "ends" to collect(if (content.fixes.isEmpty()) emptyList() else listOfNotNull(
                 feature("Point", content.fixes.first().let { place(it.lat, it.lon) }, "color" to "#0F763E"),
                 content.fixes.last().takeIf { content.fixes.size > 1 }?.let { feature("Point", place(it.lat, it.lon), "color" to "#D97706") }))
@@ -245,6 +243,8 @@ fun TrackMap(
     play: PlayState? = null,
     radar: Bitmap? = null,
     pin: Pin? = null,
+    /** Tapped points of the measuring tool. */
+    measure: List<Fix> = emptyList(),
     /** Takes a tap for itself when it returns true. */
     onTap: (Double, Double) -> Boolean = { _, _ -> false },
     onHold: (Double, Double) -> Unit = { _, _ -> },
@@ -371,6 +371,7 @@ fun TrackMap(
             }
         }
     }
+    LaunchedEffect(ready, measure) { runCatching { ready?.getSourceAs<GeoJsonSource>("own-measure")?.setGeoJson(MapData.measured(measure)) } }
     LaunchedEffect(ready, pin) {
         runCatching { ready?.getSourceAs<GeoJsonSource>("own-pin")?.setGeoJson(pin?.let { MapData.point(it.lat, it.lon) } ?: MapData.nothing) }
     }

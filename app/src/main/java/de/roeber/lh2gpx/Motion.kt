@@ -120,8 +120,8 @@ class Rest {
         val beyond = away > maxOf(10f, both)
         val goes = goes(fix)
         if (!still) {
-            // Where steps are counted, a place that only wanders does not keep the recording in motion.
-            val onward = beyond && (steps == null || walked >= STEPS) || away > maxOf(50f, 2 * both)
+            // A place that only wanders does not keep the recording in motion: that takes steps, or twice the distance where none are counted.
+            val onward = beyond && walked >= STEPS || steps == null && away > 2 * maxOf(10f, both) || away > maxOf(50f, 2 * both)
             if (onward || goes) { since = now; if (beyond) { anchor = fix; walked = 0 } }
             else if (now - since >= STILL_MS) { still = true; stood = since; outside = 0; walked = 0; anchor = fix; seen = fix }
             return false

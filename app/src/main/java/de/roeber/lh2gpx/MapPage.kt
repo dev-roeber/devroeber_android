@@ -122,7 +122,7 @@ fun MapPage(
     val key = when (place) { 0 -> current; 1 -> "web:$selectedWebTrack"; 3 -> "day:$day"; else -> "all:$chosenYear" }
     val content = MapContent(
         fixes = shownFixes, others = if (place >= 2) overview else emptyList(), zones = if (showZones) zones else emptyList(),
-        photos = if (showPhotos) photos else emptyList(), speed = speed, heat = drawing == 2 && place == 2, byYear = drawing == 1 && place == 2, measure = measure.orEmpty()
+        photos = if (showPhotos) photos else emptyList(), speed = speed, heat = drawing == 2 && place == 2, byYear = drawing == 1 && place == 2
     )
     val along = computed<Flight?>(null, shownFixes.takeIf { !live }) { if (live) null else Flight(shownFixes).takeIf { it.metres > 0 } }
     var finger by remember(key) { mutableStateOf<Double?>(null) }
@@ -255,7 +255,7 @@ fun MapPage(
                 TrackMap(
                     trackKey = key, content = content, style = style, darkTheme = darkTheme, tilted = tilted, follow = live, course = course && live, onCourseEnd = { course = false }, centerTrigger = center,
                     edges = edges, me = me, marker = finger?.let { m -> along?.at(m) }, flight = flying?.flight, flightAt = { flying?.at?.doubleValue ?: 0.0 },
-                    play = play, radar = radar?.shown, pin = pin,
+                    play = play, radar = radar?.shown, pin = pin, measure = measure.orEmpty(),
                     onTap = { lat, lon -> measure?.let { measure = it + Fix(0, lat, lon, 0f); true } ?: false },
                     onHold = { lat, lon -> if (!busy) { tick(screen); pin = Pin(lat, lon, false) } },
                     onPhoto = { openPhoto = it }, modifier = Modifier.fillMaxSize()
