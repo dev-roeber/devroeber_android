@@ -425,7 +425,7 @@ fun AccountTab(
         GelaendeCard(title = "Rückblick", subtitle = if (linked) "Gilt für dein ganzes Webkonto." else null) { NoticeSwitches(linked, revision) }
     }
     Section.DATA -> {
-    GelaendeCard(title = "Dateien", subtitle = "GPX, GeoJSON, KML und Google Takeout. Danach unter „Karte“.") {
+    GelaendeCard(title = "Dateien", subtitle = "GPX, GeoJSON, KML und Google Takeout. Dateien ohne Uhrzeit werden zu Touren, denen du folgen kannst.") {
         OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = { importer.launch(arrayOf("*/*")) }) {
             Text("Datei importieren")
         }

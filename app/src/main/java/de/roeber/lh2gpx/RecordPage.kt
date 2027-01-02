@@ -99,7 +99,7 @@ fun RecordingTab(
     if (active && track == running?.track && fixes.isNotEmpty()) Box(
         Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(18.dp)).border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
     ) {
-        TrackMap(track, MapContent(fixes), darkTheme, Modifier.fillMaxSize(), follow = true)
+        TrackMap(track, MapContent(fixes), darkTheme, Modifier.fillMaxSize(), follow = true, guide = Guide.state.collectAsState().value?.route?.points.orEmpty())
         Box(Modifier.align(Alignment.TopEnd).padding(10.dp)) { MapButton(Icons.Filled.ZoomOutMap, "Große Karte", onClick = onMap) }
     }
 
@@ -216,6 +216,8 @@ private fun RecordingHero(running: Session?, active: Boolean, paused: Boolean, m
             }
             Text(running?.let { stopwatch(it.elapsed(now)) } ?: formatDistance(counted(distance)),
                 style = MaterialTheme.typography.displayMedium.copy(fontFeatureSettings = "tnum"), fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+            val guide by Guide.state.collectAsState()
+            guide?.takeIf { active && !paused && it.moving }?.let { Text("${it.route.name}: ${it.text}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = if (it.away != null) Color(0xFFFFC9BF) else Color(0xFFC3F4D0), maxLines = 2, overflow = TextOverflow.Ellipsis) }
             Text(if (active && !paused && standing) "Du stehst. Weiter geht es, sobald du losgehst." else message, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFD5EDE0))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 if (active) {

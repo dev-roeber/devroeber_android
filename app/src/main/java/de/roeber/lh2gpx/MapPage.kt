@@ -58,6 +58,7 @@ fun MapPage(
     active: Boolean,
     paused: Boolean,
     onSelect: (String) -> Unit,
+    onImport: () -> Unit,
     fixes: List<Fix>,
     linked: Boolean,
     zones: List<PrivacyZone>,
@@ -96,6 +97,16 @@ fun MapPage(
     var finding by remember { mutableStateOf(false) }
     var library by remember { mutableStateOf(false) }
     var tools by remember { mutableStateOf(false) }
+    var tours by remember { mutableStateOf(false) }
+    var offline by remember { mutableStateOf(false) }
+    var box by remember { mutableStateOf<org.maplibre.android.geometry.LatLngBounds?>(null) }
+    val guide by Guide.state.collectAsState()
+    var look by remember { mutableStateOf<List<Fix>?>(null) }
+    fun follow(route: Route) {
+        scope.launch { withContext(Dispatchers.IO) { Guide.set(context, route) }; look = route.points.toList() }
+    }
+    /** The part of a way that is kept while cutting, as positions in its list. */
+    var cut by remember { mutableStateOf<IntRange?>(null) }
     var showPhotos by remember { mutableStateOf(prefs.getBoolean("map_photos", true)) }
     var showZones by remember { mutableStateOf(prefs.getBoolean("map_zones", true)) }
     var style by remember { mutableStateOf(MapStyle.entries.getOrElse(prefs.getInt("map_style", 0)) { MapStyle.STREETS }) }
@@ -120,8 +131,11 @@ fun MapPage(
     val shownFixes = when (place) { 0 -> fixes; 1 -> webTrackFixes; else -> emptyList() }
     val live = active && place == 0 && current == list.firstOrNull()?.id
     val key = when (place) { 0 -> current; 1 -> "web:$selectedWebTrack"; 3 -> "day:$day"; else -> "all:$chosenYear" }
+    LaunchedEffect(key) { cut = null }
+    val kept = remember(cut, shownFixes) { cut?.let { shownFixes.subList(it.first.coerceIn(0, shownFixes.size), (it.last + 1).coerceIn(0, shownFixes.size)) } }
+    val uncut = remember(shownFixes) { listOf(shownFixes) }
     val content = MapContent(
-        fixes = shownFixes, others = if (place >= 2) overview else emptyList(), zones = if (showZones) zones else emptyList(),
+        fixes = kept ?: shownFixes, others = if (kept != null) uncut else if (place >= 2) overview else emptyList(), zones = if (showZones) zones else emptyList(),
         photos = if (showPhotos) photos else emptyList(), speed = speed, heat = drawing == 2 && place == 2, byYear = drawing == 1 && place == 2
     )
     val along = computed<Flight?>(null, shownFixes.takeIf { !live }) { if (live) null else Flight(shownFixes).takeIf { it.metres > 0 } }
@@ -139,7 +153,7 @@ fun MapPage(
     var layers by remember { mutableStateOf(false) }
 
     // Flight, play and measuring need the whole map.
-    val busy = flying != null || play != null || measure != null
+    val busy = flying != null || play != null || measure != null || cut != null
     LaunchedEffect(key, overview) { play = null }
     DisposableEffect(busy) { onFlying(busy); onDispose { onFlying(false) } }
     var missing by remember { mutableIntStateOf(0) }
@@ -199,7 +213,7 @@ fun MapPage(
         val fly = { along?.takeIf { it.possible }?.let { tick(screen); flying = FlightState(it, still(context)) } }
         LaunchedEffect(busy) { if (busy) sheet.bottomSheetState.partialExpand() }
         BackHandler(open && !wide && !busy) { scope.launch { sheet.bottomSheetState.partialExpand() } }
-        BackHandler(busy) { flying = null; play = null; measure = null }
+        BackHandler(busy) { flying = null; play = null; measure = null; cut = null }
         val sum = computed(0.0, overview, days, chosenYear, day, place) {
             if (place == 2 && chosenYear != 0 && days.isNotEmpty()) days.filter { Period.holds(chosenYear, it.date) }.sumOf { it.metres } else overview.sumOf { Summary.of(it).metres }
         }
@@ -246,7 +260,9 @@ fun MapPage(
                 small("Halte einen Punkt auf der Karte gedrückt: Die App zeigt, wann du dort warst.")
             }
             if (place < 2 && shownFixes.isNotEmpty()) TrackDetails(
-                scope, place, info, webTrack, owner, active, live, title, shownFixes, summary, speed, zones, photos,
+                scope, place, info, webTrack, owner, active, live, title, shownFixes, summary, speed, zones, photos, revision,
+                onFollow = { scope.launch { sheet.bottomSheetState.partialExpand() }; follow(Route.of(info?.id ?: webTrack?.id.orEmpty(), title, shownFixes)) }, onCut = { cut = shownFixes.indices },
+                onOpen = { way -> if (way.web) { show(1); onSelectWebTrack(way.id) } else { show(0); onSelect(way.id) } },
                 onFinger = { finger = it }, onPhoto = { openPhoto = it }, onChanged = onChanged, onRenamed = onRenamed
             )
         }
@@ -255,7 +271,7 @@ fun MapPage(
                 TrackMap(
                     trackKey = key, content = content, style = style, darkTheme = darkTheme, tilted = tilted, follow = live, course = course && live, onCourseEnd = { course = false }, centerTrigger = center,
                     edges = edges, me = me, marker = finger?.let { m -> along?.at(m) }, flight = flying?.flight, flightAt = { flying?.at?.doubleValue ?: 0.0 },
-                    play = play, radar = radar?.shown, pin = pin, measure = measure.orEmpty(),
+                    play = play, radar = radar?.shown, pin = pin, measure = measure.orEmpty(), guide = guide?.route?.points.orEmpty(), look = look, onSeen = { box = it },
                     onTap = { lat, lon -> measure?.let { measure = it + Fix(0, lat, lon, 0f); true } ?: false },
                     onHold = { lat, lon -> if (!busy) { tick(screen); pin = Pin(lat, lon, false) } },
                     onPhoto = { openPhoto = it }, modifier = Modifier.fillMaxSize()
@@ -265,7 +281,11 @@ fun MapPage(
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = topInset))
                 AnimatedVisibility(!busy, Modifier.align(Alignment.TopStart), enter = fadeIn(), exit = fadeOut()) {
                     Row(Modifier.fillMaxWidth().padding(top = topInset + 10.dp, start = 12.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        WayBar(title, place, Modifier.weight(1f).widthIn(max = 480.dp), onClose = if (place == 3) ({ show(0) }) else null) { picking = true }
+                        Column(Modifier.weight(1f).widthIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            WayBar(title, place, Modifier.fillMaxWidth(), onClose = if (place == 3) ({ show(0) }) else null) { picking = true }
+                            guide?.let { g -> GuideBar(g, live, Modifier.fillMaxWidth()) { course = false; look = g.route.points.toList() } }
+                            if (missing > 0 && place >= 1) MissingBar(missing, fetching, ::fetch)
+                        }
                         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             MapButton(Icons.Filled.Layers, "Ebenen") { layers = true }
                             MapButton(Icons.Filled.ViewInAr, if (tilted) "3D ausschalten" else "3D einschalten", tilted) { tilted = !tilted; keep("map_3d", tilted) }
@@ -273,6 +293,8 @@ fun MapPage(
                                 MapButton(Icons.Filled.Handyman, "Werkzeuge", tools) { tools = true }
                                 DropdownMenu(tools, { tools = false }) {
                                     DropdownMenuItem({ Text("Messen") }, { tools = false; measure = emptyList() }, leadingIcon = { Icon(Icons.Filled.Straighten, null) })
+                                    DropdownMenuItem({ Text("Touren") }, { tools = false; tours = true }, leadingIcon = { Icon(Icons.Filled.Hiking, null) })
+                                    DropdownMenuItem({ Text("Karten offline") }, { tools = false; offline = true }, leadingIcon = { Icon(Icons.Filled.DownloadForOffline, null) })
                                     DropdownMenuItem({ Text("Ort suchen") }, { tools = false; finding = true }, leadingIcon = { Icon(Icons.Filled.Search, null) })
                                     if (linked) DropdownMenuItem({ Text("Fotos aus Mediathek") }, { tools = false; library = true }, leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) })
                                 }
@@ -285,14 +307,6 @@ fun MapPage(
                         }
                     }
                 }
-                if (missing > 0 && place >= 1 && !busy) Surface(
-                    Modifier.align(Alignment.TopStart).padding(top = topInset + 70.dp, start = 12.dp, end = 74.dp), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f), shadowElevation = 4.dp
-                ) {
-                    Row(Modifier.padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (fetching) "Wird geladen …" else if (missing == 1) "1 Strecke noch nicht geladen" else "$missing Strecken noch nicht geladen", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = ::fetch, enabled = !fetching) { Text("Jetzt laden") }
-                    }
-                }
                 if (hint.isNotEmpty()) Surface(Modifier.align(Alignment.Center).padding(24.dp), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.inverseSurface) {
                     Text(hint, Modifier.padding(14.dp), color = MaterialTheme.colorScheme.inverseOnSurface, style = MaterialTheme.typography.bodyMedium)
                 }
@@ -302,6 +316,19 @@ fun MapPage(
                 val bottom = Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = if (busy) 30.dp else edges.calculateBottomPadding() + 30.dp).widthIn(max = 560.dp)
                 play?.let { PlayControls(it, onEnd = { play = null }, modifier = bottom.navigationBarsPadding()) }
                 measure?.let { MeasurePanel(it, { measure = it.dropLast(1) }, { measure = emptyList() }, { measure = null }, bottom.navigationBarsPadding()) }
+                cut?.takeIf { it.last <= shownFixes.lastIndex }?.let { range ->
+                    CutPanel(shownFixes, range, { cut = it }, { cut = null }, bottom.navigationBarsPadding()) {
+                        val id = info?.id ?: return@CutPanel
+                        val from = shownFixes[range.first].time
+                        val until = shownFixes[range.last].time
+                        scope.launch {
+                            withContext(Dispatchers.IO) { runCatching { Tracks.get(context, owner).run { if (infos().any { it.id == id && trimmable(it) }) trim(id, from, until) else error("sent") } } }
+                                .onFailure { hint = "Die Strecke wurde inzwischen gesichert und bleibt unverändert." }
+                            cut = null
+                            onChanged(); onSelect(id)
+                        }
+                    }
+                }
                 radar?.takeIf { !busy && !open }?.let { RadarPanel(it, { radar = null }, bottom) }
             }
         }
@@ -366,12 +393,43 @@ fun MapPage(
         linked, showPhotos, { showPhotos = it; keep("map_photos", it) }, showZones, { showZones = it; keep("map_zones", it) }
     ) { layers = false }
     openPhoto?.let { photo -> PhotoDialog(photo, onDelete = null, onClose = { openPhoto = null }) }
+    if (tours) ToursSheet({ tours = false }, { tours = false; onImport() }) { tours = false; follow(it) }
+    if (offline) OfflineSheet(box) { offline = false }
     if (finding) PlaceSearch({ finding = false }) { lat, lon -> finding = false; pin = Pin(lat, lon, true) }
     pin?.takeIf { !it.fly }?.let { at -> HereSheet(at, days, { pin = null }, ::openDay) }
     if (library) {
-        val (from, until) = if (place == 3) java.time.LocalDate.parse(day).let { d -> d.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli().let { it to it + 86_400_000 } } else if (place == 2) Period.range(chosenYear) else 0L to Long.MAX_VALUE
+        val (from, until) = if (place == 3) java.time.LocalDate.parse(day).let { d -> d.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() to d.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() } else if (place == 2) Period.range(chosenYear) else 0L to Long.MAX_VALUE
         PhotoImport(if (place == 3 || place == 2 && chosenYear > 1) title else "Alle Fotos", from, until, photos, zones, { library = false }, onRenamed)
     }
+}
+
+@Composable
+private fun MissingBar(missing: Int, fetching: Boolean, onFetch: () -> Unit) = Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f), shadowElevation = 4.dp) {
+    Row(Modifier.padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (fetching) "Wird geladen …" else if (missing == 1) "1 Strecke noch nicht geladen" else "$missing Strecken noch nicht geladen", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = onFetch, enabled = !fetching) { Text("Jetzt laden") }
+    }
+}
+
+/** Cuts the beginning and the end off a way; the map shows what stays. */
+@Composable
+private fun CutPanel(fixes: List<Fix>, kept: IntRange, onKept: (IntRange) -> Unit, onEnd: () -> Unit, modifier: Modifier, onCut: () -> Unit) = MapPanel(modifier) {
+    var sure by remember { mutableStateOf(false) }
+    val last = fixes.lastIndex
+    val metres = computed(0.0, fixes, kept) { Summary.of(fixes.subList(kept.first, kept.last + 1)).metres }
+    Text("${formatClock(fixes[kept.first].time)} bis ${formatClock(fixes[kept.last].time)} · ${formatDistance(metres)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    RangeSlider(kept.first.toFloat()..kept.last.toFloat(), { r ->
+        val a = r.start.toInt().coerceIn(0, last - 1)
+        onKept(a..r.endInclusive.toInt().coerceIn(a + 1, last))
+    }, valueRange = 0f..last.toFloat())
+    small("Zieh an beiden Enden. Kräftig bleibt, blass fällt weg.")
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onEnd) { Text("Abbrechen") }
+        Spacer(Modifier.weight(1f))
+        Button({ sure = true }, enabled = kept != fixes.indices) { Text("Kürzen") }
+    }
+    if (sure) AlertDialog({ sure = false }, title = { Text("Strecke kürzen?") }, text = { Text("Die Punkte davor und danach werden endgültig vom Gerät gelöscht.") },
+        confirmButton = { TextButton({ sure = false; onCut() }) { Text("Kürzen", color = MaterialTheme.colorScheme.error) } }, dismissButton = { TextButton({ sure = false }) { Text("Abbrechen") } })
 }
 
 @Composable
@@ -508,7 +566,8 @@ private fun Preview(style: MapStyle, dark: Boolean, modifier: Modifier) = Canvas
 @Composable
 private fun TrackDetails(
     scope: kotlinx.coroutines.CoroutineScope, place: Int, info: TrackInfo?, webTrack: WebTrack?, owner: String, active: Boolean, live: Boolean, title: String,
-    fixes: List<Fix>, summary: Pair<Double, Double>, speed: Boolean, zones: List<PrivacyZone>, photos: List<WebPhoto>,
+    fixes: List<Fix>, summary: Pair<Double, Double>, speed: Boolean, zones: List<PrivacyZone>, photos: List<WebPhoto>, revision: Int,
+    onFollow: () -> Unit, onCut: () -> Unit, onOpen: (WayPrint) -> Unit,
     onFinger: (Double?) -> Unit, onPhoto: (WebPhoto) -> Unit, onChanged: () -> Unit, onRenamed: () -> Unit
 ) {
     val context = LocalContext.current.applicationContext
@@ -524,6 +583,9 @@ private fun TrackDetails(
         KpiTile(Modifier.weight(1f), "In Bewegung", formatDuration(moving))
         KpiTile(Modifier.weight(1f), "Ø Tempo", if (moving > 0) formatSpeed(summary.first / moving) else "–")
     }
+    if (!live && summary.first >= 100) OutlinedButton(onFollow, Modifier.fillMaxWidth()) {
+        Icon(Icons.Filled.Hiking, contentDescription = null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Diesem Weg folgen")
+    }
     if (speed && fixes.size > 2) SpeedLegend()
     GelaendeCard(title = "Höhe und Tempo", subtitle = if (live) null else "Zieh mit dem Finger, die Karte zeigt die Stelle.") {
         HeightProfile(fixes, onFinger)
@@ -533,6 +595,7 @@ private fun TrackDetails(
     val relief = computed<Relief?>(null, fixes.takeIf { !live }) { if (live) null else Relief.of(fixes) }
     relief?.let { GelaendeCard(title = "Höhenrelief", subtitle = "Ziehen dreht es.") { ReliefView(it) } }
     SplitCard(fixes)
+    if (!live) (info?.id ?: webTrack?.takeIf { !it.collection }?.id)?.let { SameWayCard(it, info == null, fixes, revision, onOpen) }
     val near = remember(photos, fixes) {
         val range = fixes.first().time - 60_000..fixes.last().time + 60_000
         photos.filter { (TrackImport.time(it.taken) ?: 0L) in range }
@@ -551,7 +614,9 @@ private fun TrackDetails(
         }
         if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
     }
-    if (!active || place == 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val cuttable by produceState(false, info) { value = info != null && withContext(Dispatchers.IO) { runCatching { Tracks.get(context, owner).trimmable(info) }.getOrDefault(false) } }
+    if (!active || place == 1) Chips {
+        if (cuttable && fixes.size > 2) TextButton(onClick = onCut) { Text("Kürzen") }
         TextButton(onClick = { renaming = (info?.name ?: webTrack?.name).orEmpty() }) { Text("Umbenennen") }
         TextButton(onClick = { deleting = true }) { Text(if (place == 0) "Vom Gerät löschen" else "Aus Webkonto löschen", color = MaterialTheme.colorScheme.error) }
     }

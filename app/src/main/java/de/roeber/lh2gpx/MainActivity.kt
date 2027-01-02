@@ -209,16 +209,27 @@ class MainActivity : ComponentActivity() {
             catch (e: IllegalStateException) { throw e }
             catch (_: Exception) { error("Die Datei ist beschädigt oder unvollständig.") }
         }
+        val tours = result.routes.mapIndexed { i, r -> ((r.name ?: "Tour") + if (result.routes.count { it.name == r.name } > 1) " ${i + 1}" else "") to r.fixes }.filter { (name, fixes) -> Route.of("", name, fixes).usable }
+        if (tours.isNotEmpty()) {
+            val saved = tours.take(50).map { (name, fixes) -> Tours.add(applicationContext, name, fixes) }
+            if (!Recorder.active.value) Guide.set(applicationContext, saved.first())
+            return (if (saved.size == 1) "Geplante Tour „${saved.first().name}“ gespeichert, ${formatDistance(saved.first().metres)}." else "${saved.size} geplante Touren gespeichert.") +
+                " Folge ihr auf der Karte unter „Werkzeuge“, „Touren“."
+        }
         check(result.tracks.isNotEmpty()) {
-            if (result.undated > 0) "Die Punkte in dieser Datei haben keine Uhrzeit und lassen sich nicht einordnen."
+            if (result.undated > 0) "Die Punkte in dieser Datei haben keine Uhrzeit und ergeben keinen Weg."
             else "In der Datei wurden keine GPS-Punkte gefunden."
         }
         val db = Tracks.get(applicationContext, Web.workspace(applicationContext))
-        result.tracks.forEach { db.import(it.name, it.fixes) }
+        val fresh = result.tracks.filterNot { db.known(it.fixes) }
+        val twice = result.tracks.size - fresh.size
+        if (fresh.isEmpty()) return if (twice == 1) "Diese Strecke ist schon auf dem Gerät." else "Alle $twice Strecken sind schon auf dem Gerät."
+        fresh.forEach { db.import(it.name, it.fixes) }
         Recorder.version.value++
         Widgets.refresh(applicationContext)
         if (runCatching { Web(applicationContext).autoUpload() }.getOrDefault(false)) Background.syncSoon(applicationContext)
-        return "${result.tracks.size} Strecken mit ${result.tracks.sumOf { it.fixes.size }} Punkten importiert." +
+        return (if (fresh.size == 1) "1 Strecke" else "${fresh.size} Strecken") + " mit ${fresh.sumOf { it.fixes.size }} Punkten importiert." +
+            (if (twice > 0) " $twice schon vorhanden." else "") +
             if (result.undated > 0) " ${result.undated} Punkte ohne Uhrzeit ausgelassen." else ""
     }
 
@@ -251,11 +262,13 @@ class MainActivity : ComponentActivity() {
         var shownDay by rememberSaveable { mutableStateOf<String?>(null) }
         val incoming by openFile.collectAsState()
         var importText by remember { mutableStateOf<String?>(null) }
+        val opener = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) openFile.value = it }
+        LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Guide.load(applicationContext) }; OfflineMaps.widen(applicationContext) }
         incoming?.let { uri ->
             AlertDialog(
                 onDismissRequest = { openFile.value = null },
                 title = { Text("Datei importieren?") },
-                text = { Text("Die Strecken werden auf diesem Gerät gespeichert und erscheinen unter „Karte“.") },
+                text = { Text("Strecken und geplante Touren werden auf diesem Gerät gespeichert und erscheinen unter „Karte“.") },
                 confirmButton = { Button(onClick = {
                     openFile.value = null
                     importText = "Datei wird gelesen …"
@@ -502,6 +515,7 @@ class MainActivity : ComponentActivity() {
                         revision = accountRevision,
                         onDayClosed = { shownDay = null },
                         onDay = { shownDay = it },
+                        onImport = { opener.launch(arrayOf("*/*")) },
                         owner = owner,
                         active = active,
                         paused = paused,

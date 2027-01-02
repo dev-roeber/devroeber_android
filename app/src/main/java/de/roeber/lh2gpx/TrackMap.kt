@@ -58,10 +58,10 @@ data class MapContent(
 )
 
 object MapData {
-    private const val FREE = "https://tiles.openfreemap.org/styles/"
+    const val FREE = "https://tiles.openfreemap.org/styles/"
     private const val OSM = "© OpenStreetMap"
     const val TILT = 60.0
-    val LAYERS = listOf("zones", "others", "heat", "track", "flown", "photos", "ends", "measure", "marker", "me", "pin")
+    val LAYERS = listOf("zones", "guide", "others", "heat", "track", "flown", "photos", "ends", "measure", "marker", "me", "pin")
 
     private fun raster(url: String, max: Int, credit: String) = JSONObject().put("version", 8)
         .put("sources", JSONObject().put("ground", JSONObject().put("type", "raster").put("tiles", JSONArray().put(url))
@@ -173,6 +173,8 @@ object MapData {
     private fun layers(color: String): List<Layer> = listOf(
         FillLayer("own-zones", "own-zones").withProperties(PropertyFactory.fillColor(tone("#B42318")),
             PropertyFactory.fillOpacity(0.16f), PropertyFactory.fillOutlineColor(tone("#B42318"))),
+        line("guide-edge", "guide", tone("#FFFFFF"), 11f, 0.7f),
+        line("guide", "guide", tone("#2563EB"), 7f, 0.45f),
         line("others", "others", own, 2.2f, 0.6f),
         // Translucent lines add up: the more often a way was taken, the brighter it glows.
         line("heat-glow", "heat", tone("#DC2626"), 12f, 0.4f, 6f),
@@ -245,6 +247,12 @@ fun TrackMap(
     pin: Pin? = null,
     /** Tapped points of the measuring tool. */
     measure: List<Fix> = emptyList(),
+    /** The way that is followed, pale below the own one. */
+    guide: List<Fix> = emptyList(),
+    /** A new list moves the map so that all of it is seen. */
+    look: List<Fix>? = null,
+    /** Tells which part of the world is on screen. */
+    onSeen: ((LatLngBounds) -> Unit)? = null,
     /** Takes a tap for itself when it returns true. */
     onTap: (Double, Double) -> Boolean = { _, _ -> false },
     onHold: (Double, Double) -> Unit = { _, _ -> },
@@ -264,6 +272,7 @@ fun TrackMap(
     val open by rememberUpdatedState(onPhoto)
     val tap by rememberUpdatedState(onTap)
     val hold by rememberUpdatedState(onHold)
+    val seen by rememberUpdatedState(onSeen)
     val turning by rememberUpdatedState(course)
     val endCourse by rememberUpdatedState(onCourseEnd)
 
@@ -282,6 +291,7 @@ fun TrackMap(
                 photos.firstOrNull { it.id == hit }?.let { open(it); true } ?: false
             }
         }
+        view.getMapAsync { m -> m.addOnCameraIdleListener { seen?.invoke(m.projection.visibleRegion.latLngBounds) } }
         view.getMapAsync { m -> m.addOnMapLongClickListener { at -> hold(at.latitude, at.longitude); true } }
         onDispose { ready = null; map = null; view.onPause(); view.onStop(); view.onDestroy() }
     }
@@ -371,6 +381,7 @@ fun TrackMap(
             }
         }
     }
+    LaunchedEffect(ready, guide) { runCatching { ready?.getSourceAs<GeoJsonSource>("own-guide")?.setGeoJson(if (guide.size > 1) MapData.lines(listOf(guide)) else MapData.nothing) } }
     LaunchedEffect(ready, measure) { runCatching { ready?.getSourceAs<GeoJsonSource>("own-measure")?.setGeoJson(MapData.measured(measure)) } }
     LaunchedEffect(ready, pin) {
         runCatching { ready?.getSourceAs<GeoJsonSource>("own-pin")?.setGeoJson(pin?.let { MapData.point(it.lat, it.lon) } ?: MapData.nothing) }
@@ -413,6 +424,13 @@ fun TrackMap(
                 if (again) m.easeCamera(next, 350) else m.moveCamera(next)
             }
         }
+    }
+    LaunchedEffect(map, look) {
+        val m = map ?: return@LaunchedEffect
+        val box = look?.let(MapData::bounds) ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(150) // after the framing of the way itself
+        touched[0] = System.currentTimeMillis()
+        runCatching { m.easeCamera(CameraUpdateFactory.newLatLngBounds(box, around[0] + px(36.dp), around[1] + px(36.dp), around[2] + px(36.dp), around[3] + px(36.dp)), 700) }
     }
     LaunchedEffect(ready, me) {
         runCatching { ready?.getSourceAs<GeoJsonSource>("own-me")?.setGeoJson(me?.let { MapData.point(it.lat, it.lon) } ?: MapData.nothing) }

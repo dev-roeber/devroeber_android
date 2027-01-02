@@ -136,17 +136,21 @@ fun PhotoImport(title: String, from: Long, until: Long, account: List<WebPhoto>,
         sent = 0
         scope.launch {
             val web = Web(context)
+            var broken = 0
             try {
                 withContext(Dispatchers.IO) {
                     check(!web.wlanOnly() || web.isWifiConnected()) { "Nur im WLAN aktiviert." }
                     photos.forEach { photo ->
-                        PhotoHelper.prepare(context, photo.uri)?.let { web.uploadPhoto(it.jpeg, Instant.ofEpochMilli(photo.taken).toString(), photo.lat, photo.lon, "") }
+                        val ready = PhotoHelper.prepare(context, photo.uri)
+                        if (ready == null) { broken++; withContext(Dispatchers.Main) { chosen.remove(photo.id) }; return@forEach }
+                        web.uploadPhoto(ready.jpeg, Instant.ofEpochMilli(photo.taken).toString(), photo.lat, photo.lon, "")
                         Library.done(context, photo.id)
                         withContext(Dispatchers.Main) { chosen.remove(photo.id); all.removeAll { it.first.id == photo.id }; sent = (sent ?: 0) + 1 }
                     }
                     web.syncSnapshot()
                 }
-                note = if (photos.size == 1) "1 Foto übernommen." else "${photos.size} Fotos übernommen."
+                val good = photos.size - broken
+                note = (if (good == 1) "1 Foto übernommen." else "$good Fotos übernommen.") + if (broken > 0) " $broken nicht lesbar." else ""
             } catch (e: WebError) { note = formatApiError(e.status)
             } catch (e: IllegalStateException) { note = e.message.orEmpty()
             } catch (_: java.io.IOException) { note = "Keine Verbindung. Der Rest bleibt ausgewählt." }
