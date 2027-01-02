@@ -135,7 +135,7 @@ object Widgets {
             else -> {
                 val web = runCatching { Web(context).savedSnapshot().webTracks }.getOrDefault(emptyList())
                 val own = infos.firstOrNull { it.finished && it.points > 1 }
-                val far = web.firstOrNull()?.takeIf { own == null || it.last > own.last }
+                val far = web.firstOrNull { !it.collection }?.takeIf { own == null || it.last > own.last }
                 val fixes = if (far != null) Mirror.get(context, Web.workspace(context)).read(far.id) else own?.let { Tracks.get(context, Web.workspace(context)).read(it.id) }.orEmpty()
                 if (fixes.size < 2) text("LETZTE STRECKE", "Noch keine", "Starte deine erste Aufnahme.")
                 else {

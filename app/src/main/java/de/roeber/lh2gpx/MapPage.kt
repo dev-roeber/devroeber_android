@@ -53,6 +53,7 @@ fun MapPage(
     day: String?,
     revision: Int,
     onDayClosed: () -> Unit,
+    onDay: (String) -> Unit,
     owner: String,
     active: Boolean,
     paused: Boolean,
@@ -62,6 +63,7 @@ fun MapPage(
     zones: List<PrivacyZone>,
     photos: List<WebPhoto>,
     webTracks: List<WebTrack>,
+    statYears: List<Int>,
     selectedWebTrack: String?,
     webTrackFixes: List<Fix>,
     webTrackLoading: Boolean,
@@ -85,13 +87,24 @@ fun MapPage(
 
     var tilted by remember { mutableStateOf(prefs.getBoolean("map_3d", false)) }
     var speed by remember { mutableStateOf(prefs.getBoolean("map_speed", false)) }
-    var heat by remember { mutableStateOf(prefs.getBoolean("map_heat", false)) }
+    /** How all ways are drawn: 0 lines, 1 a colour for every year, 2 heat. */
+    var drawing by remember { mutableIntStateOf(prefs.getInt("map_ways", if (prefs.getBoolean("map_heat", false)) 2 else 0)) }
+    var radar by remember { mutableStateOf<Radar?>(null) }
+    var play by remember { mutableStateOf<PlayState?>(null) }
+    var measure by remember { mutableStateOf<List<Fix>?>(null) }
+    var pin by remember { mutableStateOf<Pin?>(null) }
+    var finding by remember { mutableStateOf(false) }
+    var library by remember { mutableStateOf(false) }
+    var tools by remember { mutableStateOf(false) }
     var showPhotos by remember { mutableStateOf(prefs.getBoolean("map_photos", true)) }
     var showZones by remember { mutableStateOf(prefs.getBoolean("map_zones", true)) }
     var style by remember { mutableStateOf(MapStyle.entries.getOrElse(prefs.getInt("map_style", 0)) { MapStyle.STREETS }) }
     var year by rememberSaveable { mutableIntStateOf(0) }
-    val years = remember(webTracks, list.size) { (webTracks.map { it.first } + list.map { it.started }).map { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).year }.distinct().sortedDescending() }
-    val chosenYear = if (year in years) year else 0
+    val years = remember(webTracks, list.size, statYears) { yearsOf(webTracks, list, statYears) }
+    val chosenYear = if (year !in 2..9_999 || year in years) year else 0
+    val days by produceState(emptyList<DaySum>(), revision, webTracks, list.size, source >= 2) { value = withContext(Dispatchers.IO) { runCatching { DayBook.days(context).filter { it.metres > 0 } }.getOrDefault(emptyList()) } }
+    fun openDay(iso: String) { pin = null; onDay(iso) }
+    fun choose(code: Int) { year = code; show(2) }
 
     var overview by remember { mutableStateOf(emptyList<List<Fix>>()) }
     var overviewLoading by remember { mutableStateOf(false) }
@@ -99,7 +112,7 @@ fun MapPage(
         if (place < 2) { overview = emptyList(); return@LaunchedEffect }
         overviewLoading = true
         overview = withContext(Dispatchers.IO) { runCatching {
-            if (place == 3) DayBook.lines(context, java.time.LocalDate.parse(day)) else DayBook.ways(context, chosenYear)
+            if (place == 3) DayBook.lines(context, java.time.LocalDate.parse(day)).sortedBy { it.first().time } else DayBook.ways(context, chosenYear)
         }.getOrDefault(emptyList()) }
         overviewLoading = false
     }
@@ -109,12 +122,15 @@ fun MapPage(
     val key = when (place) { 0 -> current; 1 -> "web:$selectedWebTrack"; 3 -> "day:$day"; else -> "all:$chosenYear" }
     val content = MapContent(
         fixes = shownFixes, others = if (place >= 2) overview else emptyList(), zones = if (showZones) zones else emptyList(),
-        photos = if (showPhotos) photos else emptyList(), speed = speed, heat = heat && place == 2
+        photos = if (showPhotos) photos else emptyList(), speed = speed, heat = drawing == 2 && place == 2, byYear = drawing == 1 && place == 2
     )
     val along = computed<Flight?>(null, shownFixes.takeIf { !live }) { if (live) null else Flight(shownFixes).takeIf { it.metres > 0 } }
     var finger by remember(key) { mutableStateOf<Double?>(null) }
     var flying by remember(key) { mutableStateOf<FlightState?>(null) }
     var center by remember { mutableIntStateOf(0) }
+    /** The map turns with the owner while recording. */
+    var course by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(live) { if (!live) course = false }
     var me by remember { mutableStateOf<Fix?>(null) }
     var searching by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf("") }
@@ -122,7 +138,28 @@ fun MapPage(
     var picking by remember { mutableStateOf(false) }
     var layers by remember { mutableStateOf(false) }
 
-    DisposableEffect(flying != null) { onFlying(flying != null); onDispose { onFlying(false) } }
+    // Flight, play and measuring need the whole map.
+    val busy = flying != null || play != null || measure != null
+    LaunchedEffect(key, overview) { play = null }
+    DisposableEffect(busy) { onFlying(busy); onDispose { onFlying(false) } }
+    var missing by remember { mutableIntStateOf(0) }
+    var fetching by remember { mutableStateOf(false) }
+    LaunchedEffect(linked, revision, webTracks) { missing = if (linked) withContext(Dispatchers.IO) { runCatching { Web(context).missing() }.getOrDefault(0) } else 0 }
+    fun fetch() {
+        if (fetching) return
+        fetching = true
+        scope.launch {
+            val error = withContext(Dispatchers.IO) {
+                try { Web(context).syncSnapshot(anyNetwork = true); null }
+                catch (e: WebError) { formatApiError(e.status) }
+                catch (e: IllegalStateException) { e.message }
+                catch (_: Exception) { "Keine Verbindung zum Webkonto." }
+            }
+            fetching = false
+            if (error != null) hint = error
+            onRenamed()
+        }
+    }
     LaunchedEffect(hint) { if (hint.isNotEmpty()) { delay(5000); hint = "" } }
 
     fun locate() {
@@ -145,7 +182,7 @@ fun MapPage(
     val summary = computed(0.0 to 0.0, shownFixes, info) { info?.let { it.metres to it.climb } ?: Summary.of(shownFixes).let { it.metres to it.climb } }
     val title = when (place) {
         3 -> formatDay(day.orEmpty())
-        2 -> if (chosenYear == 0) "Alle Wege, neueste" else "Alle Wege $chosenYear"
+        2 -> Period.title(chosenYear)
         1 -> webTrack?.let { Way.of(it).title } ?: "Strecke wählen"
         else -> info?.let { Way.of(it).title } ?: "Noch keine Strecke"
     }
@@ -160,32 +197,54 @@ fun MapPage(
         val open = sheet.bottomSheetState.targetValue == SheetValue.Expanded
         val topInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
         val fly = { along?.takeIf { it.possible }?.let { tick(screen); flying = FlightState(it, still(context)) } }
-        LaunchedEffect(flying) { if (flying != null) sheet.bottomSheetState.partialExpand() }
-        BackHandler(open && !wide && flying == null) { scope.launch { sheet.bottomSheetState.partialExpand() } }
-        BackHandler(flying != null) { flying = null }
+        LaunchedEffect(busy) { if (busy) sheet.bottomSheetState.partialExpand() }
+        BackHandler(open && !wide && !busy) { scope.launch { sheet.bottomSheetState.partialExpand() } }
+        BackHandler(busy) { flying = null; play = null; measure = null }
+        val sum = computed(0.0, overview, days, chosenYear, day, place) {
+            if (place == 2 && chosenYear != 0 && days.isNotEmpty()) days.filter { Period.holds(chosenYear, it.date) }.sumOf { it.metres } else overview.sumOf { Summary.of(it).metres }
+        }
+        // The neighbours that have ways: days, months or years.
+        val steps: List<() -> Unit> = remember(days, place, chosenYear) {
+            if (place == 3) days.sortedByDescending { it.day }.map { d -> { openDay(d.day) } } else Period.choices(Period.kind(chosenYear), days).map { c -> { choose(c) } }
+        }
+        val step = if (place == 3) days.sortedByDescending { it.day }.indexOfFirst { it.day == day } else Period.choices(Period.kind(chosenYear), days).indexOf(chosenYear)
 
         val head: @Composable () -> Unit = {
-            if (live) LiveBar(summary.first, paused, fixes) else SheetHead(
+            if (live) LiveBar(summary.first, paused, fixes)
+            else if (place >= 2) PeriodHead(
+                title, if (loading) "Wird geladen …" else if (overview.isEmpty()) "Keine Wege gefunden" else (if (overview.size == 1) "1 Weg" else "${overview.size} Wege") + " · " + formatDistance(sum),
+                older = steps.getOrNull(step + 1)?.takeIf { step >= 0 }, newer = steps.getOrNull(step - 1)?.takeIf { step >= 0 }, steps = place == 3 || chosenYear > 1,
+                onPlay = if (overview.size > 1 && !loading) ({ tick(screen); play = PlayState(overview, still(context)); center++ }) else null
+            ) else SheetHead(
                 title = title,
                 text = when {
                     loading -> "Wird geladen …"
                     place == 1 && webTrackError != null -> webTrackError
-                    place >= 2 -> if (overview.isEmpty()) "Keine Wege gefunden" else if (overview.size == 1) "1 Weg" else "${overview.size} Wege"
                     shownFixes.isEmpty() -> if (place == 1) "Tippe oben auf „Strecken“." else "Starte unter „Aufnahme“ oder importiere eine Datei."
                     else -> "${formatDistance(summary.first)} · ${formatDuration(info?.seconds ?: ((shownFixes.last().time - shownFixes.first().time) / 1000L))} · ↑ ${formatHeight(summary.second)}"
                 },
                 error = place == 1 && webTrackError != null && !loading,
-                action = when {
-                    place == 2 -> (if (heat) "Linien" else "Heatmap") to { heat = !heat; keep("map_heat", heat) }
-                    along?.possible == true -> "Abfliegen" to { fly() }
-                    else -> null
-                },
-                icon = if (place == 2) Icons.Filled.Layers else Icons.Filled.FlightTakeoff
+                action = if (along?.possible == true) "Abfliegen" to { fly() } else null,
+                icon = Icons.Filled.FlightTakeoff
             )
         }
         val details: @Composable () -> Unit = {
             if (place == 3 && overview.isNotEmpty()) DaySums(overview)
-            if (place == 2) small("Unter „Strecken“ wählst du das Jahr, unter „Ebenen“ die Darstellung.")
+            if (place >= 2) {
+                PeriodChips(if (place == 3) Period.Kind.DAY else Period.kind(chosenYear)) { k ->
+                    val newest = days.maxByOrNull { it.day }
+                    when (k) {
+                        Period.Kind.NEWEST -> choose(0)
+                        Period.Kind.ALL -> choose(1)
+                        Period.Kind.YEAR -> newest?.let { choose(if (chosenYear > 9_999) chosenYear / 100 else it.date.year) }
+                        // Stays in the year on screen.
+                        Period.Kind.MONTH -> days.filter { place != 2 || Period.holds(chosenYear, it.date) }.maxByOrNull { it.day }?.let { choose(Period.month(it.date)) }
+                        Period.Kind.DAY -> days.filter { Period.holds(chosenYear, it.date) }.maxByOrNull { it.day }?.let { openDay(it.day) }
+                    }
+                }
+                if (place == 2 && drawing == 1) YearLegend(overview)
+                small("Halte einen Punkt auf der Karte gedrückt: Die App zeigt, wann du dort warst.")
+            }
             if (place < 2 && shownFixes.isNotEmpty()) TrackDetails(
                 scope, place, info, webTrack, owner, active, live, title, shownFixes, summary, speed, zones, photos,
                 onFinger = { finger = it }, onPhoto = { openPhoto = it }, onChanged = onChanged, onRenamed = onRenamed
@@ -194,24 +253,44 @@ fun MapPage(
         val map: @Composable (PaddingValues) -> Unit = { edges ->
             Box(Modifier.fillMaxSize()) {
                 TrackMap(
-                    trackKey = key, content = content, style = style, darkTheme = darkTheme, tilted = tilted, follow = live, centerTrigger = center,
+                    trackKey = key, content = content, style = style, darkTheme = darkTheme, tilted = tilted, follow = live, course = course && live, onCourseEnd = { course = false }, centerTrigger = center,
                     edges = edges, me = me, marker = finger?.let { m -> along?.at(m) }, flight = flying?.flight, flightAt = { flying?.at?.doubleValue ?: 0.0 },
+                    play = play, radar = radar?.shown, pin = pin, measure = measure.orEmpty(),
+                    onTap = { lat, lon -> measure?.let { measure = it + Fix(0, lat, lon, 0f); true } ?: false },
+                    onHold = { lat, lon -> if (!busy) { tick(screen); pin = Pin(lat, lon, false) } },
                     onPhoto = { openPhoto = it }, modifier = Modifier.fillMaxSize()
                 )
                 // Keeps clock and battery legible on every ground map.
                 Box(Modifier.fillMaxWidth().height(topInset).background(MaterialTheme.colorScheme.background.copy(alpha = 0.55f)))
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = topInset))
-                AnimatedVisibility(flying == null, Modifier.align(Alignment.TopStart), enter = fadeIn(), exit = fadeOut()) {
+                AnimatedVisibility(!busy, Modifier.align(Alignment.TopStart), enter = fadeIn(), exit = fadeOut()) {
                     Row(Modifier.fillMaxWidth().padding(top = topInset + 10.dp, start = 12.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         WayBar(title, place, Modifier.weight(1f).widthIn(max = 480.dp), onClose = if (place == 3) ({ show(0) }) else null) { picking = true }
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             MapButton(Icons.Filled.Layers, "Ebenen") { layers = true }
                             MapButton(Icons.Filled.ViewInAr, if (tilted) "3D ausschalten" else "3D einschalten", tilted) { tilted = !tilted; keep("map_3d", tilted) }
+                            Box {
+                                MapButton(Icons.Filled.Handyman, "Werkzeuge", tools) { tools = true }
+                                DropdownMenu(tools, { tools = false }) {
+                                    DropdownMenuItem({ Text("Messen") }, { tools = false; measure = emptyList() }, leadingIcon = { Icon(Icons.Filled.Straighten, null) })
+                                    DropdownMenuItem({ Text("Ort suchen") }, { tools = false; finding = true }, leadingIcon = { Icon(Icons.Filled.Search, null) })
+                                    if (linked) DropdownMenuItem({ Text("Fotos aus Mediathek") }, { tools = false; library = true }, leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) })
+                                }
+                            }
                             MapButton(Icons.Filled.MyLocation, "Mein Standort", searching) {
                                 if (Recorder.permitted(context)) locate() else allow.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
                             }
-                            MapButton(Icons.Filled.ZoomOutMap, "Ganz zeigen") { center++ }
+                            if (live) MapButton(Icons.Filled.Navigation, if (course) "Mitdrehen beenden" else "Mitdrehen", course) { course = !course; if (!course) center++ }
+                            MapButton(Icons.Filled.ZoomOutMap, "Ganz zeigen") { course = false; center++ }
                         }
+                    }
+                }
+                if (missing > 0 && place >= 1 && !busy) Surface(
+                    Modifier.align(Alignment.TopStart).padding(top = topInset + 70.dp, start = 12.dp, end = 74.dp), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f), shadowElevation = 4.dp
+                ) {
+                    Row(Modifier.padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (fetching) "Wird geladen …" else if (missing == 1) "1 Strecke noch nicht geladen" else "$missing Strecken noch nicht geladen", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = ::fetch, enabled = !fetching) { Text("Jetzt laden") }
                     }
                 }
                 if (hint.isNotEmpty()) Surface(Modifier.align(Alignment.Center).padding(24.dp), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.inverseSurface) {
@@ -220,17 +299,21 @@ fun MapPage(
                 flying?.let { state ->
                     FlightControls(state, onEnd = { flying = null; center++ }, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 30.dp).widthIn(max = 560.dp))
                 }
+                val bottom = Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = if (busy) 30.dp else edges.calculateBottomPadding() + 30.dp).widthIn(max = 560.dp)
+                play?.let { PlayControls(it, onEnd = { play = null }, modifier = bottom.navigationBarsPadding()) }
+                measure?.let { MeasurePanel(it, { measure = it.dropLast(1) }, { measure = emptyList() }, { measure = null }, bottom.navigationBarsPadding()) }
+                radar?.takeIf { !busy && !open }?.let { RadarPanel(it, { radar = null }, bottom) }
             }
         }
 
         val buttons = 72.dp
         if (wide) Row(Modifier.fillMaxSize()) {
-            if (flying == null) Column(Modifier.width(360.dp).fillMaxHeight().background(MaterialTheme.colorScheme.background).statusBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+            if (!busy) Column(Modifier.width(360.dp).fillMaxHeight().background(MaterialTheme.colorScheme.background).statusBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) { head(); details() }
             Box(Modifier.weight(1f)) { map(PaddingValues(top = topInset + 64.dp, end = buttons)) }
         } else BottomSheetScaffold(
             scaffoldState = sheet,
-            sheetPeekHeight = if (flying == null) peek else 0.dp,
+            sheetPeekHeight = if (!busy) peek else 0.dp,
             sheetContainerColor = MaterialTheme.colorScheme.background,
             sheetShadowElevation = 10.dp,
             sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
@@ -246,7 +329,7 @@ fun MapPage(
                 }
             }
         ) {
-            val bottom = if (flying != null) 0.dp else if (open) tall else peek
+            val bottom = if (busy) 0.dp else if (open) tall else peek
             map(remember(bottom, topInset) { PaddingValues(top = topInset + 64.dp, end = buttons, bottom = bottom) })
         }
     }
@@ -265,29 +348,30 @@ fun MapPage(
                 }
             },
             instead = if (part != 2) null else ({
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    small("Alle Wege zusammen, vom Gerät und aus dem Webkonto.")
-                    (listOf(0) + years).forEach { y ->
-                        val on = place == 2 && chosenYear == y
-                        Surface(onClick = { year = y; show(2); picking = false }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
-                            color = if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
-                            Text(if (y == 0) "Neueste 60" else "$y", Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
+                PeriodPicker(if (place == 3) Period.Kind.DAY else if (chosenYear > 1) Period.kind(chosenYear) else Period.Kind.YEAR, days,
+                    { picking = false; choose(it) }) { picking = false; openDay(it) }
             })
         ) { id ->
             picking = false
-            if (part == 1) { show(1); onSelectWebTrack(id) } else { show(0); onSelect(id) }
+            val import = webTracks.firstOrNull { part == 1 && it.id == id && it.collection }
+            if (import != null) { year = Instant.ofEpochMilli(import.last).atZone(ZoneId.systemDefault()).year; show(2) }
+            else if (part == 1) { show(1); onSelectWebTrack(id) } else { show(0); onSelect(id) }
         }
     }
     if (layers) LayerSheet(
         style, { style = it; prefs.edit().putInt("map_style", it.ordinal).apply() }, darkTheme,
         speed, { speed = it; keep("map_speed", it) },
-        heat && place == 2, { heat = it; keep("map_heat", it); if (it && place != 2) show(2) },
+        drawing, { drawing = it; prefs.edit().putInt("map_ways", it).apply(); if (it != 0 && place != 2) show(2) },
+        radar != null, { radar = if (it) Radar() else null; if (it) layers = false },
         linked, showPhotos, { showPhotos = it; keep("map_photos", it) }, showZones, { showZones = it; keep("map_zones", it) }
     ) { layers = false }
     openPhoto?.let { photo -> PhotoDialog(photo, onDelete = null, onClose = { openPhoto = null }) }
+    if (finding) PlaceSearch({ finding = false }) { lat, lon -> finding = false; pin = Pin(lat, lon, true) }
+    pin?.takeIf { !it.fly }?.let { at -> HereSheet(at, days, { pin = null }, ::openDay) }
+    if (library) {
+        val (from, until) = if (place == 3) java.time.LocalDate.parse(day).let { d -> d.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli().let { it to it + 86_400_000 } } else if (place == 2) Period.range(chosenYear) else 0L to Long.MAX_VALUE
+        PhotoImport(if (place == 3 || place == 2 && chosenYear > 1) title else "Alle Fotos", from, until, photos, zones, { library = false }, onRenamed)
+    }
 }
 
 @Composable
@@ -333,15 +417,15 @@ private fun LiveBar(metres: Double, paused: Boolean, fixes: List<Fix>) {
     val context = LocalContext.current
     val screen = LocalView.current
     val running by Recorder.running.collectAsState()
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(running) { while (running != null) { now = System.currentTimeMillis(); delay(1000 - now % 1000) } }
+    val now = clock(running != null)
+    val standing by Recorder.standing.collectAsState()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(Modifier.weight(1f)) {
             Text(running?.let { stopwatch(it.elapsed(now)) } ?: "–", style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"), fontWeight = FontWeight.Bold)
-            Text(if (paused) "Pausiert" else "Aufnahme läuft", style = MaterialTheme.typography.bodySmall, color = if (paused) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
+            Text(if (paused) "Pausiert" else if (standing) "Du stehst" else "Aufnahme läuft", style = MaterialTheme.typography.bodySmall, color = if (paused) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
         }
         Figure("Strecke", formatDistance(counted(metres)))
-        Figure("Tempo", fixes.lastOrNull()?.takeIf { now - it.time < 60_000 && !paused }?.speed?.let { formatSpeed(it.toDouble()) } ?: "–")
+        Figure("Tempo", if (standing && !paused) formatSpeed(0.0) else fixes.lastOrNull()?.takeIf { now - it.time < 60_000 && !paused }?.speed?.let { formatSpeed(it.toDouble()) } ?: "–")
         FilledIconButton(onClick = { tick(screen); Recorder.pause(context, !paused) }, Modifier.size(48.dp)) {
             Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, contentDescription = if (paused) "Weiter" else "Pause")
         }
@@ -362,7 +446,7 @@ private fun DaySums(ways: List<List<Fix>>) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LayerSheet(
-    style: MapStyle, onStyle: (MapStyle) -> Unit, dark: Boolean, speed: Boolean, onSpeed: (Boolean) -> Unit, heat: Boolean, onHeat: (Boolean) -> Unit,
+    style: MapStyle, onStyle: (MapStyle) -> Unit, dark: Boolean, speed: Boolean, onSpeed: (Boolean) -> Unit, drawing: Int, onDrawing: (Int) -> Unit, radar: Boolean, onRadar: (Boolean) -> Unit,
     linked: Boolean, photos: Boolean, onPhotos: (Boolean) -> Unit, zones: Boolean, onZones: (Boolean) -> Unit, onClose: () -> Unit
 ) = ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.background) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -381,13 +465,27 @@ private fun LayerSheet(
         GelaendeCard(title = "Meine Wege") {
             SwitchRow("Tempofarben", "Blau ist langsam, Rot ist schnell.", speed, change = onSpeed)
             if (speed) SpeedLegend()
-            SwitchRow("Heatmap", "Je öfter du dort warst, desto heller.", heat, change = onHeat)
+            Text("Alle Wege", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            val kinds = listOf("Linien", "Farbe je Jahr", "Heatmap")
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                kinds.forEachIndexed { i, name -> SegmentedButton(drawing == i, { onDrawing(i) }, SegmentedButtonDefaults.itemShape(i, kinds.size), icon = {}) { Text(name, maxLines = 1) } }
+            }
+            if (drawing == 2) small("Je öfter du dort warst, desto heller.")
         }
-        if (linked) GelaendeCard(title = "Auf der Karte zeigen") {
-            SwitchRow("Fotos", "Wo du sie aufgenommen hast.", photos, change = onPhotos)
-            SwitchRow("Privatzonen", "Punkte in diesen Bereichen werden ausgeblendet.", zones, change = onZones)
+        GelaendeCard(title = "Auf der Karte zeigen") {
+            SwitchRow("Regenradar", "Regen über Deutschland, 1 Std. zurück, fast 2 Std. voraus.", radar, change = onRadar)
+            if (linked) SwitchRow("Fotos", "Wo du sie aufgenommen hast.", photos, change = onPhotos)
+            if (linked) SwitchRow("Privatzonen", "Punkte in diesen Bereichen werden ausgeblendet.", zones, change = onZones)
         }
     }
+}
+
+@Composable
+private fun YearLegend(ways: List<List<Fix>>) {
+    val years = remember(ways) { ways.map { MapData.year(it.first().time) }.distinct().sortedDescending() }
+    Chips { years.forEach { y -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(12.dp).background(Color(android.graphics.Color.parseColor(MapData.yearColor(y))), CircleShape)); Text("$y", style = MaterialTheme.typography.bodySmall)
+    } } }
 }
 
 /** A small drawn picture of each ground map, without loading anything. */

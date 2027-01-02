@@ -58,7 +58,7 @@ class Mirror(context: Context, owner: String) :
             val id = readableDatabase.rawQuery("SELECT i.id FROM items i JOIN state ON ready=1 WHERE i.kind='track' AND i.dirty=0 " +
                 "AND NOT EXISTS(SELECT 1 FROM days d WHERE d.track=i.id) LIMIT 1", null).use { if (it.moveToFirst()) it.getString(0) else null } ?: return
             transaction {
-                val sums = daySums(read(id), zone)
+                val sums = DayCounter(zone).also { each(id, it::add) }.result()
                 // The empty day marks a track without visible points as done.
                 sums.ifEmpty { listOf(DaySum("", 0.0, 0, 0.0)) }.forEach {
                     execSQL("INSERT OR REPLACE INTO days VALUES(?,?,?,?,?,?)", arrayOf<Any>(id, it.day, zone.id, it.metres, it.seconds, it.climb))
@@ -229,12 +229,12 @@ class Mirror(context: Context, owner: String) :
         "SELECT s.track FROM samples s JOIN items i ON i.kind='track' AND i.id=s.track AND i.dirty=0 JOIN state ON ready=1 GROUP BY s.track ORDER BY MAX(s.time) DESC", null
     ).use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
 
-    fun overview(from: Long, until: Long): List<List<Fix>> {
+    fun overview(from: Long, until: Long, tolerance: Double = 12.0): List<List<Fix>> {
         val out = ArrayList<List<Fix>>()
         var part = ArrayList<Fix>()
         var track: String? = null
         fun close() {
-            if (part.size > 1) out.add(simplify(part, 12.0, 20))
+            if (part.size > 1) out.add(simplify(part, tolerance, 20))
             part = ArrayList()
         }
         readableDatabase.rawQuery(
@@ -252,6 +252,24 @@ class Mirror(context: Context, owner: String) :
         close()
         return out
     }
+
+    /** Points around a place, in order, for [DayBook.near]. */
+    fun around(box: DoubleArray, step: (String, Fix) -> Unit) = readableDatabase.rawQuery(
+        "SELECT s.track,time,lat,lon,seg,seq FROM samples s JOIN items i ON i.kind='track' AND i.id=s.track AND i.dirty=0 JOIN state ON ready=1 " +
+            "WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? ORDER BY s.track,seg,seq", box.map { it.toString() }.toTypedArray()
+    ).use { rows -> while (rows.moveToNext()) step(rows.getString(0), Fix(rows.getLong(1), rows.getDouble(2), rows.getDouble(3), Float.NaN, null, rows.getInt(4), rows.getInt(5))) }
+
+    /** Every visible point of a track in order, one at a time. */
+    private fun each(id: String, step: (Fix) -> Unit) = readableDatabase.rawQuery(
+        "SELECT time,lat,lon,seg,seq,alt FROM samples WHERE track=? ORDER BY seg,seq", arrayOf(id)
+    ).use { rows ->
+        while (rows.moveToNext()) step(Fix(rows.getLong(0), rows.getDouble(1), rows.getDouble(2),
+            Float.NaN, if (rows.isNull(5)) null else rows.getDouble(5), rows.getInt(3), rows.getInt(4)))
+    }
+
+    /** Tracks the account has and this phone does not show yet. */
+    fun missing(): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM items JOIN state WHERE kind='track' AND (dirty=1 OR ready=0)", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
     fun read(id: String): List<Fix> = readableDatabase.rawQuery(
         "SELECT time,lat,lon,seg,seq,alt FROM samples,state WHERE ready=1 AND track=? AND EXISTS(SELECT 1 FROM items WHERE kind='track' AND id=track AND dirty=0) ORDER BY seg,seq LIMIT 200001",

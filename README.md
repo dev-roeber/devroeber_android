@@ -2,18 +2,22 @@
 
 Native App zum [LH2GPX-Webkonto](https://lh2gpx.devroeber.de/), mit dem Ziel desselben Funktionsumfangs wie die iOS-App.
 
-## Aktueller Stand 01.01.2027 (Version 1.4.0)
+## Aktueller Stand 01.01.2027 (Version 1.5.0)
 
 - **Aufnahme:** sieben Profile (1 bis 300 s), Vordergrunddienst. Beendet Android den Prozess, setzt die App dieselbe Strecke fort, auch nach Neustart oder Update (bis 12 Stunden Lücke). Ohne „Immer zulassen“ oder nach einem Startverbot kommt eine Mitteilung.
 - **Pause:** in der App, der Mitteilung und im Widget. Sie zählt weder als Zeit noch als Strecke und endet nach 12 Stunden mit der Aufnahme.
+- **Stillstand:** GPS-Zittern zählt nicht als Strecke. Eine Aufnahme beginnt stehend, der Weg zählt ab dem festgehaltenen Ort, sobald Tempo, Schritte oder Abstand das Losgehen belegen. Früher gespeicherte Strecken bleiben unverändert. Bisher nur in Simulation und Emulator geprüft.
+- **Abschluss:** nach „Beenden“ zeigt ein Blatt Umriss und Werte zum Benennen, Ansehen oder Löschen. Nach 60 Minuten am selben Ort fragt eine Mitteilung, ob die Aufnahme noch läuft (abschaltbar).
 - **Daten:** Höhe über dem Meer, Tempo, Genauigkeit. Bei Stillstand mindestens ein Punkt alle zwei Minuten. Vor 1.1.0 gespeicherte Höhen sind Ellipsoidhöhen (in Deutschland etwa 45 m zu hoch).
 - **Live:** dauerhafte Warteschlange in der Datenbank. Pakete haben feste IDs und werden mit wachsenden Pausen wiederholt.
 - **Webkonto:** Kopplung per QR, automatischer Upload beendeter Strecken nach Zustimmung, Abgleich alle 6 Stunden im Hintergrund, WLAN-Regel, Fotos, Privatzonen, Einheiten.
-- **Karte:** füllt die ganze Seite (MapLibre). „Strecken“ wählt Gerät, Webkonto oder alle Wege, „Ebenen“ sortiert Kartenbild, Tempofarben, Heatmap, Fotos und Privatzonen. Ein hochziehbares Blatt zeigt Werte, Profile, Höhenrelief, Abschnitte, Fotos, Teilen und Verwalten, auf breiten Bildschirmen als Spalte.
+- **Karte:** füllt die ganze Seite (MapLibre). „Strecken“ wählt Gerät, Webkonto oder alle Wege, „Ebenen“ sortiert Kartenbild, Tempofarben, Heatmap, Fotos und Privatzonen. Ein hochziehbares Blatt zeigt Werte, Profile, Höhenrelief, Abschnitte, Fotos, Teilen und Verwalten, auf breiten Bildschirmen als Spalte. Während der Aufnahme dreht sie sich auf Wunsch in Laufrichtung mit.
+- **Zeitraum und Werkzeuge:** Neueste, Alle Wege, Jahr, Monat oder Tag mit Pfeilen zum Nachbarn; „Abspielen“ zeichnet die Wege nacheinander. Linien, Farbe je Jahr oder Heatmap. Messen, Ort suchen, langer Druck für „Wann war ich hier?“ (150 m), Regenradar des Deutschen Wetterdienstes (60 Min. zurück bis 105 Min. voraus).
+- **Fotos aus Mediathek:** zeigt Fotos mit Aufnahmeort, auf Wunsch nur an eigenen Wegen, ohne Privatzonen und schon übernommene. Erst nach Bestätigung gehen sie verkleinert, mit Zeit und Ort, ins Webkonto.
 - **3D:** Strecke abfliegen, Höhenrelief, Jahresgebirge unter Statistik, Tage.
 - **Einstellungen** (Konto): neun Bereiche mit je einer Statuszeile. Der Hintergrund-Check prüft Standort, Akku, Mitteilungen und Bewegungserkennung und öffnet die passende Freigabe.
 - **Android 16:** die laufende Aufnahme als Live Update mit Balken bis zum nächsten Kilometer. „Jeden Kilometer melden“ ist ab Werk aus.
-- **Statistik:** je Aufnahme mit Abschnitten je Kilometer oder Meile, Tage als Kalender, Wochen- und Monatsziele (im Webkonto, gelten in beiden Apps) und Auswertung des Webkontos, auch offline.
+- **Statistik:** Rekorde, je Aufnahme mit Abschnitten je Kilometer oder Meile, Tage als Kalender, Wochen- und Monatsziele (im Webkonto, gelten in beiden Apps) und Auswertung des Webkontos, auch offline.
 - **Bild teilen:** Strecke und Werte als Bild, Start und Ziel auf Wunsch ausgeblendet, Privatzonen immer.
 - **Namen:** Umbenennen wirkt im Webkonto und auf allen Geräten.
 - **Widgets:** Aufnahme, Kilometer, Letzte Strecke, Ziele, Aktive Tage, Rückblick.
@@ -42,6 +46,9 @@ JDK 17, Android SDK 36, Android 8.0 oder neuer. `./gradlew testDebugUnitTest ass
 | `MapPage.kt`, `TrackMap.kt`, `TrackList.kt` | Kartenseite, Karte, Streckenliste |
 | `RecordPage.kt`, `StatsPage.kt`, `SettingsPage.kt`, `Checks.kt` | übrige Seiten, Hintergrund-Check |
 | `Flight.kt`, `FlightControls.kt`, `Space.kt` | Streckenflug, Relief, Jahresgebirge |
+| `Finish.kt` | Abschlussblatt |
+| `Explore.kt`, `Radar.kt` | Zeitraum, Abspielen, Werkzeuge, Regenradar |
+| `PhotoImport.kt` | Fotos aus der Mediathek |
 | `ShareImage.kt` | geteiltes Bild |
 | `Days.kt`, `DaysView.kt` | Tage, Ziele, Abschnitte, Tempofarben |
 | `Widgets.kt` | Widgets für den Startbildschirm |
@@ -53,4 +60,4 @@ Android nimmt ein Update nur mit derselben Signatur an. Die Actions verwenden de
 
 ## Datenschutz
 
-Aufnahmen bleiben in einer privaten Datenbank auf dem Gerät. Übertragen wird erst nach Kopplung und Zustimmung (Live, automatisch oder einzeln), dann mit allen Koordinaten; Privatzonen wendet der Server an. Trennen löscht die Serverkopie und beginnt einen leeren Datenbestand. Den Geräteschlüssel zusätzlich im Webkonto widerrufen. Kartenbilder kommen von OpenFreeMap, OpenTopoMap, EOX und AWS (Höhen); diese Anbieter sehen den abgerufenen Kartenausschnitt.
+Aufnahmen bleiben in einer privaten Datenbank auf dem Gerät. Übertragen wird erst nach Kopplung und Zustimmung (Live, automatisch oder einzeln), dann mit allen Koordinaten; Privatzonen wendet der Server an. Trennen löscht die Serverkopie und beginnt einen leeren Datenbestand. Den Geräteschlüssel zusätzlich im Webkonto widerrufen. Kartenbilder kommen von OpenFreeMap, OpenTopoMap, EOX und AWS (Höhen); diese Anbieter sehen den abgerufenen Kartenausschnitt. Das Regenradar lädt Bilder von ganz Deutschland beim Deutschen Wetterdienst, ohne Standort. Die Ortssuche nutzt den Dienst des Handys (meist Google) und sendet ihm den eingegebenen Text.

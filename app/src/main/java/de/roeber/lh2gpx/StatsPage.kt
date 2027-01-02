@@ -78,6 +78,16 @@ fun StatsTab(
             DetailRow("Aktive Tage", inMonth.size.toString())
             DetailRow("Aufstieg", formatHeight(inMonth.sumOf { it.climb }))
         }
+        remember(all) { Records.of(all) }?.let { best ->
+            GelaendeCard(title = "Rekorde", subtitle = "Tippe auf einen Tag, um ihn zu sehen.") {
+                @Composable fun row(title: String, day: DaySum, value: String) = Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onDay(day.date) }.padding(vertical = 4.dp)) {
+                    DetailRow("$title, ${formatDay(day.day)}", value)
+                }
+                row("Längster Tag", best.longest, formatDistance(best.longest.metres))
+                best.highest?.let { row("Meiste Höhenmeter", it, formatHeight(it.climb)) }
+                DetailRow("Längste Serie, bis ${formatDay(best.streakEnd)}", if (best.streak == 1) "1 Tag" else "${best.streak} Tage")
+            }
+        }
         val active = remember(all) { all.map { it.day.take(4).toInt() }.distinct().sortedDescending() }
         if (active.isNotEmpty()) GelaendeCard(title = "Jahresgebirge", subtitle = "Jeder Tag ein Balken, Januar hinten. Ziehen dreht.") {
             var year by rememberSaveable { mutableIntStateOf(active.first()) }

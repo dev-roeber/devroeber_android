@@ -53,6 +53,11 @@ class Recorder : Service(), LocationListener {
         /** The recording that runs or rests at the moment, for the clock on the screen. */
         val running = MutableStateFlow<Session?>(null)
 
+        /** The phone stands at one place. */
+        val standing = MutableStateFlow(false)
+        /** A recording its owner has just ended, until the app has shown it. */
+        val ended = MutableStateFlow<String?>(null)
+
         private const val CHANNEL = "tracking"
         private const val ALERTS = "alerts"
         private const val OFFERS = "offers"
@@ -61,6 +66,8 @@ class Recorder : Service(), LocationListener {
         private const val OFFER_ID = 3
         private const val LAP_ID = 4
         private const val LAPS = "laps"
+        private const val REMINDER_ID = 5
+        private const val REMINDERS = "reminders"
         private const val CHECK_MS = 60_000L
         /** Same limit as the iOS app. */
         const val RESUME_MS = 12 * 3_600_000L
@@ -144,6 +151,7 @@ class Recorder : Service(), LocationListener {
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "GPS-Aufnahme", NotificationManager.IMPORTANCE_LOW))
             manager.createNotificationChannel(NotificationChannel(ALERTS, "Unterbrochene Aufnahme", NotificationManager.IMPORTANCE_HIGH))
             manager.createNotificationChannel(NotificationChannel(LAPS, "Jeder Kilometer", NotificationManager.IMPORTANCE_DEFAULT))
+            manager.createNotificationChannel(NotificationChannel(REMINDERS, "Vergessene Aufnahme", NotificationManager.IMPORTANCE_DEFAULT))
             manager.createNotificationChannel(NotificationChannel(OFFERS, "Aufnahme vorschlagen", NotificationManager.IMPORTANCE_HIGH))
         }
 
@@ -188,10 +196,15 @@ class Recorder : Service(), LocationListener {
     private var part = 0
     private val unsaved = ArrayDeque<Fix>()
     private val rest = Rest()
+    /** Steps since the last stored point. */
+    private var walked: Int? = null
+    /** A position away from the kept place that the next one has to confirm. */
+    private var outside: Fix? = null
     private lateinit var sensors: MotionSensors
     private var saving = false
     private var stored = 0L
     private var cause: String? = null
+    private var reminded = false
     private var lastSignal = 0L
     private var lastNotified = 0L
 
@@ -266,7 +279,7 @@ class Recorder : Service(), LocationListener {
         part = runCatching { tracks.gaps(next.track).count { it.paused } }.getOrDefault(0)
         runCatching { tracks.finishAll(except = next.track) }
         lastSignal = SystemClock.elapsedRealtime()
-        rest.wake(lastSignal)
+        rest.begin(lastSignal)
         saving = next.profile != Profile.PRECISION && Options(this).battery
         stored = earlier.lastOrNull()?.time ?: 0L
         cause = if (stored > 0) exitCause(this, stored) else null
@@ -318,7 +331,8 @@ class Recorder : Service(), LocationListener {
             message.value = "Warte auf GPS …"
             wakeLock?.acquire()
             lastSignal = SystemClock.elapsedRealtime()
-            rest.wake(lastSignal)
+            rest.begin(lastSignal)
+            outside = null
             filter.last = null
             stored = now // the pause itself is no gap
             cause = null
@@ -326,6 +340,7 @@ class Recorder : Service(), LocationListener {
             request()
         }
         paused.value = on
+        standing.value = false
         version.value++
         Widgets.refresh(this)
         show(true)
@@ -386,9 +401,16 @@ class Recorder : Service(), LocationListener {
             store()
             if (current.auto && rest.idle(now) >= Rest.END_MS) { finish("Automatisch beendet nach 20 Min. an einem Ort"); return }
             if (current.auto && rest.idle(now) >= Rest.AFTER_MS) sensors.arm()
+            if (!current.auto && !reminded && rest.standing(now) >= Rest.FORGOTTEN_MS && Options(this@Recorder).reminder) { reminded = true; remind() }
             handler.postDelayed(this, CHECK_MS)
         }
     }
+
+    private fun stopIntent() = PendingIntent.getService(this, 0, Intent(this, Recorder::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
+
+    private fun remind() = notify(this, REMINDER_ID, NotificationCompat.Builder(this, REMINDERS).setSmallIcon(R.drawable.ic_stat_route)
+        .setContentTitle("Läuft die Aufnahme noch?").setContentText("Seit 60 Min. am selben Ort.")
+        .setAutoCancel(true).setContentIntent(openApp(this)).addAction(android.R.drawable.ic_delete, "Beenden", stopIntent()).build())
 
     private fun applyLive() {
         val current = session ?: return
@@ -405,11 +427,30 @@ class Recorder : Service(), LocationListener {
         val age = (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000
         val fix = Fix(location.time, location.latitude, location.longitude, location.accuracy,
             speed = if (location.hasSpeed()) location.speed.takeIf { it.isFinite() && it >= 0 } else null)
-        if (fix.valid) { rest.add(fix, lastSignal); pace() }
-        if (!filter.take(fix, age, lastSignal, location.provider == LocationManager.GPS_PROVIDER)) return
-        // At rest the known place counts: GPS wandering around it would add metres nobody went.
-        val place = rest.anchor?.takeIf { rest.resting }
-        unsaved.addLast(fix.copy(lat = place?.lat ?: fix.lat, lon = place?.lon ?: fix.lon, altitude = seaLevel(location), steps = sensors.takeSteps(), part = part))
+        if (!filter.usable(fix, age, lastSignal, location.provider == LocationManager.GPS_PROVIDER)) return
+        val steps = sensors.takeSteps()
+        if (steps != null) walked = (walked ?: 0) + steps
+        val stood = rest.seen
+        val left = rest.add(fix, lastSignal, if (Build.VERSION.SDK_INT >= 26 && location.hasSpeedAccuracy()) location.speedAccuracyMetersPerSecond else null, steps)
+        pace()
+        standing.value = rest.still
+        if (left && reminded) { reminded = false; getSystemService(NotificationManager::class.java)?.cancel(REMINDER_ID) }
+        val before = filter.last
+        // The standstill ends where and when it was last seen; otherwise its minutes would count as part of the way.
+        // The position before was already on the way, it only waited for this one to confirm it.
+        val first = outside.takeIf { left }
+        outside = fix.takeIf { rest.still && rest.leaving }?.let { it.copy(altitude = seaLevel(location), part = part) }
+        if (left && stood != null && before != null && stood.time > before.time) {
+            val end = before.copy(time = stood.time, accuracy = stood.accuracy, speed = 0f, steps = null, part = part)
+            filter.last = end
+            unsaved.addLast(end)
+        }
+        if (first != null && filter.spaced(first, rest.spacing(first))) unsaved.addLast(first)
+        val place = rest.anchor?.takeIf { rest.still }
+        val kept = if (place == null) fix else fix.copy(lat = place.lat, lon = place.lon, speed = 0f)
+        if (!filter.spaced(kept, rest.spacing(fix))) return
+        unsaved.addLast(kept.copy(altitude = seaLevel(location), steps = walked, part = part))
+        walked = null
         store()
     }
 
@@ -480,7 +521,7 @@ class Recorder : Service(), LocationListener {
     private fun notification(text: String, current: Session?): Notification {
         val held = (current?.paused ?: 0) > 0
         val toggle = PendingIntent.getService(this, if (held) 8 else 7, Intent(this, Recorder::class.java).setAction(if (held) "continue" else "pause"), PendingIntent.FLAG_IMMUTABLE)
-        val stop = PendingIntent.getService(this, 0, Intent(this, Recorder::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
+        val stop = stopIntent()
         return NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle(if (held) "LH2GPX · Aufnahme pausiert" else "LH2GPX · Aufnahme läuft")
             .setContentText(text)
@@ -525,6 +566,8 @@ class Recorder : Service(), LocationListener {
                 if (current.paused > 0) tracks.gap(current.track, Gap(current.paused, now, Gap.PAUSED))
                 Notices.mark(this, listOf("recording:${current.track}"))
             }
+            if (byHand && points > 1) ended.value = current?.track
+            getSystemService(NotificationManager::class.java)?.cancel(REMINDER_ID)
             if (byHand) Options(this).stopped = System.currentTimeMillis()
             message.value = if (unsaved.isEmpty()) text else "$text · ${unsaved.size} Punkte nicht gespeichert"
             Background.recordingEnded(this)
@@ -546,6 +589,7 @@ class Recorder : Service(), LocationListener {
         active.value = false
         running.value = null
         paused.value = false
+        standing.value = false
         liveStatus.value = ""
         manager.removeUpdates(this)
         handler.removeCallbacksAndMessages(null)

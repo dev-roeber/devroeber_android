@@ -51,14 +51,7 @@ fun FlightControls(state: FlightState, onEnd: () -> Unit, modifier: Modifier = M
             }
             Slider(value = (state.at.doubleValue / flight.metres).toFloat(), onValueChange = { state.playing = false; state.at.doubleValue = it * flight.metres },
                 modifier = Modifier.semantics { contentDescription = "Stelle im Flug" })
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!state.still) {
-                    FilledIconButton(onClick = { state.playing = !state.playing }) { Icon(if (state.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = if (state.playing) "Anhalten" else "Abspielen") }
-                    listOf(1, 2, 4).forEach { f -> FilterChip(selected = state.factor == f, onClick = { state.factor = f }, label = { Text("$f×") }) }
-                }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = onEnd) { Text("Beenden") }
-            }
+            PlayerRow(state.still, state.playing, { state.playing = it }, state.factor, { state.factor = it }, onEnd)
         }
     }
 }

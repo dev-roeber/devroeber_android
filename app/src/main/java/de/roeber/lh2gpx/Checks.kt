@@ -54,6 +54,15 @@ enum class Check(val title: String, val text: String) {
     }
 }
 
+/** Some makers put apps to sleep on their own, beside what Android itself allows. No app can read that setting. */
+fun makerHint(maker: String = Build.MANUFACTURER): Pair<String, String>? = when (maker.lowercase()) {
+    "samsung" -> "Samsung" to "Akku, Hintergrundnutzung: LH2GPX zu „Apps, die nie im Standby sind“ hinzufügen."
+    "xiaomi", "redmi", "poco" -> "Xiaomi" to "App-Einstellungen: „Autostart“ einschalten und Akku auf „Keine Beschränkungen“."
+    "huawei", "honor" -> maker.replaceFirstChar { it.uppercase() } to "Akku, App-Start: LH2GPX von Hand verwalten und alle drei Schalter einschalten."
+    "oneplus", "oppo", "realme", "vivo" -> maker.replaceFirstChar { it.uppercase() } to "App-Einstellungen, Akku: Autostart und Aktivität im Hintergrund erlauben."
+    else -> null
+}
+
 /** The open points, read again whenever the app comes back from the system settings. */
 @Composable
 fun openChecks(vararg keys: Any?): List<Check> {
@@ -103,6 +112,12 @@ fun CheckList() {
                 }
                 if (!good) TextButton(onClick = { fix(check) }) { Text("Beheben") }
             }
+        }
+    }
+    makerHint()?.let { (maker, text) ->
+        GelaendeCard(title = "Zusätzlich bei $maker", subtitle = "Dieses Handy beendet Apps auch von sich aus. Die Namen im Menü können etwas abweichen.") {
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { go(app) }) { Text("App-Einstellungen öffnen") }
         }
     }
 }

@@ -85,6 +85,18 @@ class Flight(fixes: List<Fix>) {
     }
 }
 
+/** Where the newest part of a recording leads: the direction of its last 30 metres, null while that is unknown. */
+fun courseOf(fixes: List<Fix>): Double? {
+    val to = fixes.lastOrNull() ?: return null
+    for (i in fixes.lastIndex - 1 downTo 0) {
+        val from = fixes[i]
+        if (!from.connectedTo(fixes[i + 1])) return null
+        if (haversineMetres(from.lat, from.lon, to.lat, to.lon) < 30) continue
+        return (Math.toDegrees(atan2((to.lon - from.lon) * cos(Math.toRadians(to.lat)), to.lat - from.lat)) + 360) % 360
+    }
+    return null
+}
+
 /** A way as a band standing on a plate: x and y in -0.5..0.5 of the longer side, z upwards. */
 class Relief private constructor(val x: FloatArray, val y: FloatArray, val z: FloatArray, val joined: BooleanArray, val band: IntArray, val factor: Int,
                                  val wide: Float, val deep: Float) {

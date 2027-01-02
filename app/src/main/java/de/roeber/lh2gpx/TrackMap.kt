@@ -36,7 +36,9 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.*
+import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.ImageSource
 import org.maplibre.android.style.sources.RasterDemSource
 import org.maplibre.android.style.sources.TileSet
 import kotlin.math.cos
@@ -50,14 +52,16 @@ data class MapContent(
     val zones: List<PrivacyZone> = emptyList(),
     val photos: List<WebPhoto> = emptyList(),
     val speed: Boolean = false,
-    val heat: Boolean = false
+    val heat: Boolean = false,
+    /** Every year in a colour of its own. */
+    val byYear: Boolean = false
 )
 
 object MapData {
     private const val FREE = "https://tiles.openfreemap.org/styles/"
     private const val OSM = "© OpenStreetMap"
     const val TILT = 60.0
-    val LAYERS = listOf("zones", "others", "heat", "track", "flown", "photos", "ends", "marker", "me")
+    val LAYERS = listOf("zones", "others", "heat", "track", "flown", "photos", "ends", "measure", "marker", "me", "pin")
 
     private fun raster(url: String, max: Int, credit: String) = JSONObject().put("version", 8)
         .put("sources", JSONObject().put("ground", JSONObject().put("type", "raster").put("tiles", JSONArray().put(url))
@@ -72,6 +76,7 @@ object MapData {
     }
 
     fun point(lat: Double, lon: Double) = feature("Point", place(lat, lon)).toString()
+    fun measured(points: List<Fix>) = collect(points.map { feature("Point", place(it.lat, it.lon)) } + (if (points.size > 1) listOf(line(points)) else emptyList()))
     fun lines(parts: List<List<Fix>>) = collect(parts.map { line(simplify(it, 5.0, 300)) })
     val nothing = collect(emptyList())
 
@@ -96,7 +101,7 @@ object MapData {
     fun sources(content: MapContent, color: String): Map<String, String> {
         val track = if (content.speed) speedBands(content.fixes).map { (band, part) -> line(simplify(part), "color" to SPEED_COLORS[band]) }
             else splitFixes(content.fixes).filter { it.size > 1 }.map { line(simplify(it), "color" to color) }
-        val ways = collect(content.others.map { line(simplify(it)) })
+        val ways = collect(content.others.mapIndexed { i, way -> line(simplify(way), "n" to i, "color" to if (content.byYear) yearColor(year(way.first().time)) else color) })
         val empty = collect(emptyList())
         return mapOf(
             "zones" to collect(content.zones.map { feature("Polygon", circle(it)) }),
@@ -109,6 +114,10 @@ object MapData {
                 content.fixes.last().takeIf { content.fixes.size > 1 }?.let { feature("Point", place(it.lat, it.lon), "color" to "#D97706") }))
         )
     }
+
+    fun year(time: Long) = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault()).year
+    private val YEARS = listOf("#2563EB", "#D97706", "#0F9D58", "#9333EA", "#DC2626", "#0891B2", "#B7791F", "#DB2777")
+    fun yearColor(year: Int) = YEARS[Math.floorMod(year, YEARS.size)]
 
     fun color(dark: Boolean) = if (dark) "#5CD686" else "#0F763E"
 
@@ -123,7 +132,8 @@ object MapData {
     fun prepare(context: android.content.Context, style: Style, dark: Boolean) {
         germanNames(style)
         runCatching { relief(style) }
-        LAYERS.forEach { if (style.getSource("own-$it") == null) style.addSource(GeoJsonSource("own-$it")) }
+        LAYERS.forEach { if (style.getSource("own-$it") == null) style.addSource(
+            if (it == "photos") GeoJsonSource("own-$it", GeoJsonOptions().withCluster(true).withClusterRadius(44).withClusterMaxZoom(16)) else GeoJsonSource("own-$it")) }
         layers(color(dark)).forEach { style.addLayer(it) }
         ContextCompat.getDrawable(context, android.R.drawable.ic_menu_camera)?.let { icon ->
             val size = (30 * context.resources.displayMetrics.density).toInt()
@@ -133,9 +143,23 @@ object MapData {
             val edge = size / 6
             icon.mutate().apply { setBounds(edge, edge, size - edge, size - edge); setTint(Color.WHITE) }.draw(canvas)
             style.addImage("own-photo", bitmap)
-            style.addLayer(SymbolLayer("own-photos", "own-photos").withProperties(
-                PropertyFactory.iconImage("own-photo"), PropertyFactory.iconAllowOverlap(true)))
+            // Close photos are one sign with their number. Drawn here, because not every ground map brings a font.
+            for (n in 2..10) style.addImage("own-photo-$n", badge(size * 1.15f, if (n == 10) "9+" else "$n"))
+            style.addLayer(SymbolLayer("own-photos", "own-photos").withProperties(PropertyFactory.iconImage(Expression.switchCase(Expression.has("point_count"),
+                Expression.concat(Expression.literal("own-photo-"), Expression.toString(Expression.min(Expression.get("point_count"), Expression.literal(10)))), Expression.literal("own-photo"))),
+                PropertyFactory.iconAllowOverlap(true)))
         }
+    }
+
+    private fun badge(size: Float, text: String): Bitmap {
+        val bitmap = Bitmap.createBitmap(size.toInt(), size.toInt(), Bitmap.Config.ARGB_8888)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        val canvas = Canvas(bitmap)
+        canvas.drawCircle(size / 2, size / 2, size / 2, paint)
+        canvas.drawCircle(size / 2, size / 2, size * 0.44f, paint.apply { color = 0xFF0F763E.toInt() })
+        paint.apply { color = Color.WHITE; textSize = size * 0.46f; textAlign = android.graphics.Paint.Align.CENTER; isFakeBoldText = true }
+        canvas.drawText(text, size / 2, size / 2 - (paint.ascent() + paint.descent()) / 2, paint)
+        return bitmap
     }
 
     private fun line(id: String, source: String, color: Expression, width: Float, opacity: Float = 1f, blur: Float = 0f) =
@@ -149,7 +173,7 @@ object MapData {
     private fun layers(color: String): List<Layer> = listOf(
         FillLayer("own-zones", "own-zones").withProperties(PropertyFactory.fillColor(tone("#B42318")),
             PropertyFactory.fillOpacity(0.16f), PropertyFactory.fillOutlineColor(tone("#B42318"))),
-        line("others", "others", tone(color), 2.2f, 0.55f),
+        line("others", "others", own, 2.2f, 0.6f),
         // Translucent lines add up: the more often a way was taken, the brighter it glows.
         line("heat-glow", "heat", tone("#DC2626"), 12f, 0.4f, 6f),
         line("heat-warm", "heat", tone("#F59E0B"), 5f, 0.6f, 1.5f),
@@ -159,6 +183,11 @@ object MapData {
         line("flown", "flown", tone(color), 6f),
         CircleLayer("own-ends", "own-ends").withProperties(PropertyFactory.circleColor(own), PropertyFactory.circleRadius(7f),
             PropertyFactory.circleStrokeWidth(2.5f), PropertyFactory.circleStrokeColor(tone("#FFFFFF"))),
+        line("measure", "measure", tone("#7C3AED"), 3.5f),
+        CircleLayer("own-measure-points", "own-measure").withProperties(PropertyFactory.circleColor(tone("#FFFFFF")), PropertyFactory.circleRadius(5f),
+            PropertyFactory.circleStrokeWidth(3f), PropertyFactory.circleStrokeColor(tone("#7C3AED"))).withFilter(Expression.eq(Expression.geometryType(), Expression.literal("Point"))),
+        CircleLayer("own-pin", "own-pin").withProperties(PropertyFactory.circleColor(tone("#7C3AED")), PropertyFactory.circleRadius(8f),
+            PropertyFactory.circleStrokeWidth(3f), PropertyFactory.circleStrokeColor(tone("#FFFFFF"))),
         CircleLayer("own-marker", "own-marker").withProperties(PropertyFactory.circleColor(tone("#D2491A")), PropertyFactory.circleRadius(8f),
             PropertyFactory.circleStrokeWidth(3f), PropertyFactory.circleStrokeColor(tone("#FFFFFF"))),
         CircleLayer("own-me-glow", "own-me").withProperties(PropertyFactory.circleColor(tone("#2563EB")), PropertyFactory.circleRadius(20f), PropertyFactory.circleOpacity(0.18f)),
@@ -197,6 +226,9 @@ fun TrackMap(
     style: MapStyle = MapStyle.STREETS,
     tilted: Boolean = false,
     follow: Boolean = false,
+    /** Like a navigation: the newest point in the middle, the way ahead at the top. Touching the map ends it. */
+    course: Boolean = false,
+    onCourseEnd: () -> Unit = {},
     centerTrigger: Int = 0,
     /** What lies over the map at its edges. The way is framed in the free part. */
     edges: PaddingValues = PaddingValues(0.dp),
@@ -207,6 +239,15 @@ fun TrackMap(
     /** While this is set the camera flies along the way, always at [flightAt] metres. */
     flight: Flight? = null,
     flightAt: () -> Double = { 0.0 },
+    /** The ways of a period draw themselves one after the other. */
+    play: PlayState? = null,
+    radar: Bitmap? = null,
+    pin: Pin? = null,
+    /** Tapped points of the measuring tool. */
+    measure: List<Fix> = emptyList(),
+    /** Takes a tap for itself when it returns true. */
+    onTap: (Double, Double) -> Boolean = { _, _ -> false },
+    onHold: (Double, Double) -> Unit = { _, _ -> },
     onPhoto: (WebPhoto) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -221,19 +262,27 @@ fun TrackMap(
     val touched = remember { longArrayOf(0L, 0L) }
     val photos by rememberUpdatedState(content.photos)
     val open by rememberUpdatedState(onPhoto)
+    val tap by rememberUpdatedState(onTap)
+    val hold by rememberUpdatedState(onHold)
+    val turning by rememberUpdatedState(course)
+    val endCourse by rememberUpdatedState(onCourseEnd)
 
     DisposableEffect(view) {
         view.onStart(); view.onResume()
         // The page around the map scrolls; without this it takes every vertical swipe.
-        view.setOnTouchListener { v, _ -> touched[0] = System.currentTimeMillis(); v.parent?.requestDisallowInterceptTouchEvent(true); false }
+        view.setOnTouchListener { v, event -> touched[0] = System.currentTimeMillis(); if (event.actionMasked == android.view.MotionEvent.ACTION_MOVE && turning) endCourse(); v.parent?.requestDisallowInterceptTouchEvent(true); false }
         view.addOnDidFailLoadingMapListener { failed = true }
         view.getMapAsync { m ->
             map = m
             m.addOnMapClickListener { at ->
-                val hit = m.queryRenderedFeatures(m.projection.toScreenLocation(at), "own-photos").firstOrNull()?.getStringProperty("id")
+                if (tap(at.latitude, at.longitude)) return@addOnMapClickListener true
+                val sign = m.queryRenderedFeatures(m.projection.toScreenLocation(at), "own-photos").firstOrNull()
+                if (sign?.hasProperty("point_count") == true) { m.easeCamera(CameraUpdateFactory.newLatLngZoom(at, m.cameraPosition.zoom + 2.5), 400); return@addOnMapClickListener true }
+                val hit = sign?.getStringProperty("id")
                 photos.firstOrNull { it.id == hit }?.let { open(it); true } ?: false
             }
         }
+        view.getMapAsync { m -> m.addOnMapLongClickListener { at -> hold(at.latitude, at.longitude); true } }
         onDispose { ready = null; map = null; view.onPause(); view.onStop(); view.onDestroy() }
     }
 
@@ -290,6 +339,47 @@ fun TrackMap(
             before = now
         } } finally { view.removeOnDidFinishRenderingFrameListener(watch) }
     }
+    LaunchedEffect(ready, play) {
+        val loaded = ready ?: return@LaunchedEffect
+        fun until(count: Int?) = runCatching { listOf("own-others", "own-heat-glow", "own-heat-warm", "own-heat-core").forEach { id ->
+            (loaded.getLayer(id) as? LineLayer)?.setFilter(if (count == null) Expression.literal(true) else Expression.lt(Expression.toNumber(Expression.get("n")), Expression.literal(count)))
+        } }
+        fun running(part: List<List<Fix>>) = runCatching { loaded.getSourceAs<GeoJsonSource>("own-flown")?.setGeoJson(if (part.isEmpty()) MapData.nothing else MapData.lines(part)) }
+        if (play == null) { until(null); if (flight == null) running(emptyList()); return@LaunchedEffect }
+        var whole = -1
+        var shown = -1.0
+        // Eight times a second is smooth enough for lines and spares the battery.
+        while (true) {
+            val at = play.at.doubleValue
+            if (at != shown) {
+                shown = at
+                if (at.toInt() != whole) { whole = at.toInt(); until(whole) }
+                running(listOf(play.part(at)).filter { it.size > 1 })
+            }
+            kotlinx.coroutines.delay(120)
+        }
+    }
+    LaunchedEffect(ready, radar) {
+        val loaded = ready ?: return@LaunchedEffect
+        runCatching {
+            val source = loaded.getSourceAs<ImageSource>("own-radar")
+            if (radar == null) loaded.getLayer("own-radar")?.setProperties(PropertyFactory.visibility("none"))
+            else if (source != null) { source.setImage(radar); loaded.getLayer("own-radar")?.setProperties(PropertyFactory.visibility("visible")) }
+            else {
+                loaded.addSource(ImageSource("own-radar", Radar.QUAD, radar))
+                loaded.addLayerBelow(RasterLayer("own-radar", "own-radar").withProperties(PropertyFactory.rasterOpacity(0.6f), PropertyFactory.rasterFadeDuration(0f)), "own-zones")
+            }
+        }
+    }
+    LaunchedEffect(ready, measure) { runCatching { ready?.getSourceAs<GeoJsonSource>("own-measure")?.setGeoJson(MapData.measured(measure)) } }
+    LaunchedEffect(ready, pin) {
+        runCatching { ready?.getSourceAs<GeoJsonSource>("own-pin")?.setGeoJson(pin?.let { MapData.point(it.lat, it.lon) } ?: MapData.nothing) }
+    }
+    LaunchedEffect(map, pin) {
+        if (pin?.fly != true) return@LaunchedEffect
+        touched[0] = System.currentTimeMillis()
+        map?.easeCamera(CameraUpdateFactory.newLatLngZoom(LatLng(pin.lat, pin.lon), 13.5), 900)
+    }
     val present = content.fixes.isNotEmpty() || content.others.isNotEmpty()
     val density = context.resources.displayMetrics.density
     fun px(size: androidx.compose.ui.unit.Dp) = (size.value * density).toInt()
@@ -339,9 +429,16 @@ fun TrackMap(
     val last = content.fixes.lastOrNull()
     LaunchedEffect(last, follow, centerTrigger) {
         val m = map ?: return@LaunchedEffect
-        if (!follow || flight != null || last == null || System.currentTimeMillis() - touched[0] < 15_000) return@LaunchedEffect
+        if (!follow || course || flight != null || last == null || System.currentTimeMillis() - touched[0] < 15_000) return@LaunchedEffect
         val here = LatLng(last.lat, last.lon)
         if (!m.projection.visibleRegion.latLngBounds.contains(here)) m.easeCamera(CameraUpdateFactory.newLatLng(here), 600)
+    }
+    LaunchedEffect(map, last, course) {
+        val m = map ?: return@LaunchedEffect
+        if (!course || last == null) return@LaunchedEffect
+        val next = CameraPosition.Builder().target(LatLng(last.lat, last.lon)).zoom(16.5).tilt(MapData.TILT)
+            .bearing(courseOf(content.fixes) ?: m.cameraPosition.bearing)
+        m.easeCamera(CameraUpdateFactory.newCameraPosition(next.build()), if (still(context)) 1 else 1200)
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())

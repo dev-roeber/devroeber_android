@@ -36,21 +36,22 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** One line in the list of ways. [metres] is null until it is known. */
-data class Way(val id: String, val name: String?, val time: Long, val points: Int, val metres: Double?, val web: Boolean) {
-    val title: String get() = name ?: formatDay(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString())
+data class Way(val id: String, val name: String?, val time: Long, val points: Int, val metres: Double?, val web: Boolean, val years: IntRange? = null) {
+    val title: String get() = name ?: years?.let { if (it.first == it.last) "${it.first}" else "${it.first} bis ${it.last}" } ?: formatDay(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString())
     val month: String get() = MONTH.format(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()))
 
     /** Every word has to appear in the name or the date, for example "märz 2026" or "14.03.". */
     fun matches(search: String): Boolean {
         val day = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString()
-        val text = "${name.orEmpty()} ${formatDate(time)} ${formatDay(day)}".lowercase(Locale.GERMANY)
+        val text = "${name.orEmpty()} ${formatDate(time)} ${formatDay(day)} ${years?.joinToString(" ").orEmpty()}".lowercase(Locale.GERMANY)
         return search.lowercase(Locale.GERMANY).split(' ').filter { it.isNotBlank() }.all { it in text }
     }
 
     companion object {
         private val MONTH = DateTimeFormatter.ofPattern("LLLL yyyy", Locale.GERMANY)
         fun of(info: TrackInfo) = Way(info.id, info.name, info.started, info.points, info.metres, false)
-        fun of(track: WebTrack) = Way(track.id, track.name, track.first, track.points, null, true)
+        fun of(track: WebTrack) = Way(track.id, track.name, if (track.collection) track.last else track.first, track.points, null, true, if (!track.collection) null else
+            Instant.ofEpochMilli(track.first).atZone(ZoneId.systemDefault()).year..Instant.ofEpochMilli(track.last).atZone(ZoneId.systemDefault()).year)
     }
 }
 
@@ -59,6 +60,7 @@ private class Shape(val lines: List<List<Pair<Float, Float>>>, val metres: Doubl
 private val shapes = LruCache<String, Shape>(300)
 
 private fun shape(context: Context, way: Way): Shape {
+    if (way.years != null) return Shape(emptyList(), 0.0) // many years have no outline
     val owner = Web.workspace(context)
     // A running recording grows with every point; its outline follows in larger steps.
     val key = "$owner/${way.id}/${if (way.points < 64) way.points else 64 + way.points / 64}"
@@ -90,7 +92,7 @@ private fun Outline(shape: Shape?, size: Dp) {
 private fun WayText(way: Way, shape: Shape?, modifier: Modifier) = Column(modifier) {
     Text(way.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     val metres = way.metres ?: shape?.metres?.takeIf { it > 0 }
-    Text(listOfNotNull(if (way.name != null) formatDate(way.time) else null, formatClock(way.time) + " Uhr", metres?.let { formatDistance(it) }).joinToString(" · "),
+    Text(listOfNotNull(if (way.years != null) "Import, öffnet das letzte Jahr" else null, if (way.name != null && way.years == null) formatDate(way.time) else null, if (way.years != null) null else formatClock(way.time) + " Uhr", metres?.let { formatDistance(it) }).joinToString(" · "),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 

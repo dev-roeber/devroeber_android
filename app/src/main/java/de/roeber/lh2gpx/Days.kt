@@ -12,29 +12,74 @@ data class DaySum(val day: String, val metres: Double, val seconds: Long, val cl
     operator fun plus(o: DaySum) = DaySum(day, metres + o.metres, seconds + o.seconds, climb + o.climb, tracks + o.tracks)
 }
 
-/** One track, cut at every local midnight. */
-fun daySums(fixes: List<Fix>, zone: ZoneId): List<DaySum> {
-    val out = mutableListOf<DaySum>()
-    var from = 0
-    while (from < fixes.size) {
-        val day = Instant.ofEpochMilli(fixes[from].time).atZone(zone).toLocalDate()
-        val end = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        var to = from + 1
-        while (to < fixes.size && fixes[to].time in fixes[from].time until end) to++
-        val part = fixes.subList(from, to)
-        val sum = Summary.of(part)
-        var ms = 0L
-        for (i in 1 until part.size) if (part[i - 1].connectedTo(part[i])) ms += part[i].time - part[i - 1].time
-        out += DaySum(day.toString(), sum.metres, ms / 1000, sum.climb)
-        from = to
+/** The best of all days, without any account. */
+data class Records(val longest: DaySum, val highest: DaySum?, val streak: Int, val streakEnd: String) {
+    companion object {
+        /** A day counts from 300 metres, as in the look-back. */
+        fun of(days: List<DaySum>): Records? {
+            val active = days.filter { it.metres >= 300 }.sortedBy { it.day }
+            if (active.isEmpty()) return null
+            var run = 0
+            var best = 0
+            var end = active.first().day
+            active.forEachIndexed { i, day ->
+                run = if (i > 0 && active[i - 1].date.plusDays(1) == day.date) run + 1 else 1
+                if (run > best) { best = run; end = day.day }
+            }
+            return Records(active.maxBy { it.metres }, active.maxBy { it.climb }.takeIf { it.climb > 0 }, best, end)
+        }
     }
-    return out.groupBy { it.day }.values.map { same -> same.reduce(DaySum::plus).copy(tracks = 1) }
+}
+
+/** Sums per local day, point by point, so an import of many years never has to fit into memory. */
+class DayCounter(private val zone: ZoneId) {
+    private val sums = LinkedHashMap<String, DaySum>()
+    private var day = ""
+    private var from = 0L
+    private var until = 0L
+    private var sum = Summary()
+    private var ms = 0L
+    private var before: Fix? = null
+
+    fun add(fix: Fix) {
+        if (before == null || fix.time < from || fix.time >= until) {
+            close()
+            val date = Instant.ofEpochMilli(fix.time).atZone(zone).toLocalDate()
+            day = date.toString()
+            from = date.atStartOfDay(zone).toInstant().toEpochMilli()
+            until = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        }
+        before?.let { if (it.connectedTo(fix)) ms += fix.time - it.time }
+        sum.add(fix)
+        before = fix
+    }
+
+    private fun close() {
+        if (before != null) DaySum(day, sum.metres, ms / 1000, sum.climb).let { now -> sums[day] = sums[day]?.plus(now)?.copy(tracks = 1) ?: now }
+        before = null; sum = Summary(); ms = 0
+    }
+
+    fun result(): List<DaySum> { close(); return sums.values.toList() }
+}
+
+/** One track, cut at every local midnight. */
+fun daySums(fixes: List<Fix>, zone: ZoneId): List<DaySum> = DayCounter(zone).apply { fixes.forEach(::add) }.result()
+
+/** An import puts many years into one track of the account. Such a track is a collection, not a way. */
+const val COLLECTION_MS = 31 * 86_400_000L
+val WebTrack.collection get() = last - first > COLLECTION_MS
+
+/** Years with ways, newest first. [counted] comes from the statistics of the account; without it every year an import spans. */
+fun yearsOf(web: List<WebTrack>, own: List<TrackInfo>, counted: List<Int>, zone: ZoneId = ZoneId.systemDefault()): List<Int> {
+    fun year(time: Long) = Instant.ofEpochMilli(time).atZone(zone).year
+    return (own.flatMap { year(it.started)..year(it.last) } + web.filter { !it.collection || counted.isEmpty() }.flatMap { year(it.first)..year(it.last) } + counted)
+        .distinct().sortedDescending()
 }
 
 /** The track of the account that already contains a recording of this phone. */
 fun List<WebTrack>.covering(info: TrackInfo): WebTrack? {
     val middle = info.started + (info.last - info.started) / 2
-    return firstOrNull { it.client == info.id } ?: firstOrNull { middle in it.first..it.last }
+    return firstOrNull { it.client == info.id } ?: firstOrNull { !it.collection && middle in it.first..it.last }
 }
 
 /** Ways per day: the account plus what only this phone has. */
@@ -70,17 +115,43 @@ object DayBook {
                 .flatMap { info -> splitFixes(tracks.read(info.id, from - 1).takeWhile { it.time < until }) }.filter { it.size > 1 }
     }
 
-    /** Every way of a year, or the newest 60 for year 0: the account plus what only this phone has, thinned for drawing. */
-    fun ways(context: Context, year: Int, zone: ZoneId = ZoneId.systemDefault()): List<List<Fix>> {
-        fun start(y: Int) = LocalDate.of(y, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+    /** Every way of a [Period], or the newest 60: the account plus what only this phone has, thinned for drawing and in the order of time. */
+    fun ways(context: Context, code: Int, zone: ZoneId = ZoneId.systemDefault()): List<List<Fix>> {
+        val (start, end) = Period.range(code, zone)
         val known = account(context)
         val tracks = Tracks.get(context, Web.workspace(context))
-        val own = local(context, known).filter { year == 0 || it.started < start(year + 1) && it.last >= start(year) }
-        val (web, mine) = if (year != 0) Web(context).overview(start(year), start(year + 1)) to own else {
-            val from = (known.map { it.first } + own.map { it.started }).sortedDescending().getOrElse(59) { Long.MIN_VALUE }
-            known.filter { it.first >= from }.let { if (it.isEmpty()) emptyList() else Web(context).newest(it) } to own.filter { it.started >= from }
+        val own = local(context, known).filter { it.started < end && it.last >= start }
+        val (web, mine) = if (code != 0) Web(context).overview(start, end, if (code == 1) 25.0 else 12.0) to own else {
+            val from = (known.filterNot { it.collection }.map { it.first } + own.map { it.started }).sortedDescending().getOrElse(59) { Long.MIN_VALUE }
+            val single = known.filterNot { it.collection }
+            // With nothing but an import, its last month is what is new.
+            (if (single.isEmpty() && own.isEmpty()) known.maxOfOrNull { it.last }?.let { Web(context).overview(it - COLLECTION_MS, it + 1) }.orEmpty()
+            else single.filter { it.first >= from }.let { if (it.isEmpty()) emptyList() else Web(context).newest(it) }) to own.filter { it.started >= from }
         }
-        return web + mine.flatMap { info -> splitFixes(tracks.read(info.id)).filter { it.size > 1 }.map { simplify(it, 6.0, 20) } }
+        return (web + mine.flatMap { info -> splitFixes(tracks.read(info.id, start - 1).takeWhile { it.time < end }).filter { it.size > 1 }.map { simplify(it, 6.0, 20) } }).sortedBy { it.first().time }
+    }
+
+    /** The days with a way within [metres] of a place, newest first. */
+    fun near(context: Context, lat: Double, lon: Double, metres: Double = 150.0, zone: ZoneId = ZoneId.systemDefault()): List<String> {
+        // Wider than asked for, so that a fast way whose points lie far apart is not missed.
+        val high = 3_000 / 111_195.0
+        val wide = high / kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.05)
+        val box = doubleArrayOf(lat - high, lat + high, lon - wide, lon + wide)
+        val hits = HashSet<String>()
+        var track = ""
+        var last: Fix? = null
+        val look = { id: String, fix: Fix ->
+            val before = last?.takeIf { id == track && it.connectedTo(fix) } ?: fix
+            if (metresToLine(lat, lon, before, fix) <= metres) hits += Instant.ofEpochMilli(fix.time).atZone(zone).toLocalDate().toString()
+            track = id; last = fix
+        }
+        val owner = Web.workspace(context)
+        val known = account(context)
+        if (known.isNotEmpty()) Mirror.get(context, owner).around(box, look)
+        val mine = local(context, known).map { it.id }.toSet()
+        last = null
+        Tracks.get(context, owner).around(box) { id, fix -> if (id in mine) look(id, fix) }
+        return hits.sortedDescending()
     }
 
     fun metres(days: List<DaySum>, from: LocalDate, to: LocalDate) =
