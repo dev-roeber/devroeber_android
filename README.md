@@ -2,7 +2,7 @@
 
 Native App zum [LH2GPX-Webkonto](https://lh2gpx.devroeber.de/), mit dem Ziel desselben Funktionsumfangs wie die iOS-App.
 
-## Aktueller Stand 01.01.2027 (Version 1.5.0)
+## Aktueller Stand 02.01.2027 (Version 1.5.0, PR #14)
 
 - **Aufnahme:** sieben Profile (1 bis 300 s), Vordergrunddienst. Beendet Android den Prozess, setzt die App dieselbe Strecke fort, auch nach Neustart oder Update (bis 12 Stunden Lücke). Ohne „Immer zulassen“ oder nach einem Startverbot kommt eine Mitteilung.
 - **Pause:** in der App, der Mitteilung und im Widget. Sie zählt weder als Zeit noch als Strecke und endet nach 12 Stunden mit der Aufnahme.
@@ -29,7 +29,7 @@ Native App zum [LH2GPX-Webkonto](https://lh2gpx.devroeber.de/), mit dem Ziel des
 - **Mitteilungen:** dieselbe Liste wie Website und iOS-App ([Vertrag](https://github.com/dev-roeber/lh2gpx_webseite/blob/main/docs/SYNC-API.md)), stündlicher Abgleich. „Heute vor einem Jahr“ und Monatsbericht um 9 Uhr, ohne Webkonto aus den Aufnahmen des Geräts.
 - **Schnellstart:** Kachel in den Schnelleinstellungen.
 
-Offen: Abnahme auf echten Geräten (gesperrter Bildschirm über Stunden, Herstellermodi), Play-Veröffentlichung. Geschichte und Planung in der [Roadmap](ROADMAP.md).
+Offen: Abnahme von 1.4.0 und 1.5.0 auf echten Geräten (Stillstand, Fotos aus Mediathek, Ortssuche, flüssiger Streckenflug, gesperrter Bildschirm über Stunden, Herstellermodi), Werte zu Akku und Lücken, Play-Veröffentlichung. Der Ausbau der Mitteilungen (Woche, Jahr, Ziele, Rekorde, Ruhezeit) ist vorbereitet, aber nicht Teil der App. Geschichte und Planung in der [Roadmap](ROADMAP.md).
 
 ## Entwickeln
 

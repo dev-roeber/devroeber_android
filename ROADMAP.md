@@ -1,11 +1,23 @@
-# Umsetzung 31.12.2026 (Version 1.1.0)
+# Stand 02.01.2027 (Version 1.5.0)
+
+| Version | Inhalt |
+|---|---|
+| 1.1.0 (PR #8) | Wiederaufnahme, dauerhafte Live-Warteschlange, Hintergrundabgleich, Import und Export |
+| 1.2.0 (PR #9) | Akku-Automatik, Protokoll, automatischer Start, Verkehrsmittel, gemeinsame Mitteilungen |
+| 1.3.0, 1.3.1 (PR #10 bis #12) | Pause, Abschnitte, Tage, Ziele, Heatmap, Widgets, neues App-Icon |
+| 1.4.0 (PR #13) | Karte und Einstellungen neu, Streckenflug, Höhenrelief, Jahresgebirge, Android 16 |
+| 1.5.0 (PR #14) | GPS-Zittern zählt nicht, Abschlussblatt, Zeiträume und Werkzeuge der Karte, Regenradar, Fotos aus Mediathek |
+
+Offen: Abnahme auf echten Geräten (1.4.0 und 1.5.0 liefen bisher nur im Emulator und in Tests), Play-Veröffentlichung, Wear OS, Ausbau der Mitteilungen (auf die nächste Runde verschoben). O01 bis O04 gelten weiter als teilweise umgesetzt.
+
+# Umsetzung 31.12.2026 (Version 1.1.0, historisch)
 
 Erledigt: Wiederaufnahme nach Prozessende und Neustart, dauerhafte Live-Warteschlange, automatischer Upload und Hintergrundabgleich (O03/O04), Statistik mit Diagrammen und Offline-Stand (O10), Übersicht aller Wege und Höhenprofil (O06), Import und Export in allen Formaten der iOS-App (O02/O14), Fotozeit und -ort aus den Metadaten und Galerie (O13).
-Offen: Geräteabnahme, adaptive Profile, Startbildschirm-Widget, 3D-Ansicht und Heatmap in der App.
+Damals offen: Geräteabnahme, adaptive Profile, Startbildschirm-Widget, 3D-Ansicht und Heatmap in der App. Bis auf die Geräteabnahme seitdem gebaut.
 
-# Abgleich mit iOS am 20.12.2026
+# Abgleich mit iOS am 20.12.2026 (historisch)
 
-## Statusabgleich 21.12.2026
+## Statusabgleich 21.12.2026 (historisch)
 
 **Stand 21.12.2026, 12:42 MEZ:** [PR #5](https://github.com/dev-roeber/devroeber_android/pull/5) gemergt, Main-Code `f7c2ca4b19892d5b7270f8ec5f35663d6987599c`. [Main Android CI](https://github.com/dev-roeber/devroeber_android/actions/runs/50790191934) erfolgreich; signiertes Debug-APK-Artefakt [LH2GPX-debug](https://github.com/dev-roeber/devroeber_android/actions/runs/50790191934/artifacts/17433071607) vorhanden. Keine Play-Veröffentlichung. Web-Release `acd4200`/Schema 29 produktiv.
 
