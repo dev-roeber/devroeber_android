@@ -59,7 +59,7 @@ fun StatsTab(
     var part by rememberSaveable { mutableIntStateOf(0) }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOfNotNull("Strecke", "Tage", if (linked) "Webkonto" else null).forEachIndexed { i, title ->
-            FilterChip(modifier = Modifier.weight(1f), selected = part == i, onClick = { part = i }, label = { Text(title) })
+            FilterChip(modifier = Modifier.weight(1f), selected = part == i || i == 0 && part == 2 && !linked, onClick = { part = i }, label = { Text(title) })
         }
     }
     if (part == 1) {
@@ -89,10 +89,13 @@ fun StatsTab(
             }
         }
         val active = remember(all) { all.map { it.day.take(4).toInt() }.distinct().sortedDescending() }
-        if (active.isNotEmpty()) GelaendeCard(title = "Jahresgebirge", subtitle = "Jeder Tag ein Balken, Januar hinten. Ziehen dreht.") {
-            var year by rememberSaveable { mutableIntStateOf(active.first()) }
-            if (active.size > 1) Chips { active.forEach { y -> FilterChip(selected = year == y, onClick = { year = y }, label = { Text("$y") }) } }
+        if (active.isNotEmpty()) {
+            var picked by rememberSaveable { mutableIntStateOf(YearBook.first(active, java.time.LocalDate.now())) }
+            val year = if (picked in active) picked else active.first()
+            YearCard(all, active, year, { picked = it }, onDay)
+            GelaendeCard(title = "Jahresgebirge $year", subtitle = "Jeder Tag ein Balken, Januar hinten. Ziehen dreht.") {
             YearMountains(remember(all) { all.associateBy { it.day } }, year, onDay)
+            }
         }
         return
     }

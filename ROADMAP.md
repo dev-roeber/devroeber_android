@@ -1,4 +1,4 @@
-# Stand 02.01.2027 (Version 1.5.0)
+# Stand 02.01.2027 (Version 1.6.0)
 
 | Version | Inhalt |
 |---|---|
@@ -7,8 +7,9 @@
 | 1.3.0, 1.3.1 (PR #10 bis #12) | Pause, Abschnitte, Tage, Ziele, Heatmap, Widgets, neues App-Icon |
 | 1.4.0 (PR #13) | Karte und Einstellungen neu, Streckenflug, Höhenrelief, Jahresgebirge, Android 16 |
 | 1.5.0 (PR #14) | GPS-Zittern zählt nicht, Abschlussblatt, Zeiträume und Werkzeuge der Karte, Regenradar, Fotos aus Mediathek |
+| 1.6.0 (PR #16) | Wegen und Touren folgen, gleiche Wege vergleichen, Kürzen, Dein Jahr, Karten offline |
 
-Offen: Abnahme auf echten Geräten (1.4.0 und 1.5.0 liefen bisher nur im Emulator und in Tests), Play-Veröffentlichung, Wear OS, Ausbau der Mitteilungen (auf die nächste Runde verschoben). O01 bis O04 gelten weiter als teilweise umgesetzt.
+Offen: Abnahme auf echten Geräten (1.4.0 bis 1.6.0 liefen bisher nur im Emulator und in Tests), Play-Veröffentlichung, Wear OS, Ausbau der Mitteilungen (von Sebastian zurückgestellt). O01 bis O04 gelten weiter als teilweise umgesetzt.
 
 # Umsetzung 31.12.2026 (Version 1.1.0, historisch)
 

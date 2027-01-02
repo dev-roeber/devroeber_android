@@ -117,6 +117,21 @@ class Tracks private constructor(context: Context, val owner: String) :
         }
     }
 
+    /** A track with the same first and last moment, within a second: the same file again. */
+    fun known(fixes: List<Fix>): Boolean = readableDatabase.rawQuery("SELECT 1 FROM tracks WHERE ABS(started-?)<=1000 AND ABS(last-?)<=1000 LIMIT 1",
+        arrayOf(fixes.first().time.toString(), fixes.last().time.toString())).use { it.moveToFirst() }
+
+    /** Only the owner of the single copy may cut it. What the account already has would no longer fit. */
+    fun trimmable(info: TrackInfo) = info.finished && info.uploaded == 0 && !sentLive(info.id)
+
+    /** Keeps what was recorded from the first to the second moment. */
+    fun trim(id: String, from: Long, until: Long) = writableDatabase.transact {
+        val name = rawQuery("SELECT name FROM tracks WHERE id=?", arrayOf(id)).use { if (it.moveToFirst()) it.getString(0) else return@transact }
+        execSQL("DELETE FROM fixes WHERE track=? AND (time<? OR time>?)", arrayOf<Any>(id, from, until))
+        execSQL("DELETE FROM gaps WHERE track=? AND (start<? OR start>=?)", arrayOf<Any>(id, from, until))
+        rebuild(this, id, name)
+    }
+
     /** Adds a complete track, for example from a file. */
     fun import(name: String?, fixes: List<Fix>): String {
         val id = UUID.randomUUID().toString()
@@ -183,8 +198,8 @@ class Tracks private constructor(context: Context, val owner: String) :
 
     /** Where the phone was at a moment of a recording: the closest point, at most five minutes away. */
     fun near(time: Long): Pair<Double, Double>? = readableDatabase.rawQuery(
-        "SELECT lat,lon FROM fixes WHERE time BETWEEN ? AND ? ORDER BY ABS(time-?) LIMIT 1",
-        arrayOf((time - 300_000).toString(), (time + 300_000).toString(), time.toString())
+        "SELECT lat,lon FROM fixes WHERE track IN (SELECT id FROM tracks WHERE started<=? AND last>=?) AND time BETWEEN ? AND ? ORDER BY ABS(time-?) LIMIT 1",
+        arrayOf((time + 300_000).toString(), (time - 300_000).toString(), (time - 300_000).toString(), (time + 300_000).toString(), time.toString())
     ).use { if (it.moveToFirst()) it.getDouble(0) to it.getDouble(1) else null }
 
     /** Points around a place, in order, for [DayBook.near]. */

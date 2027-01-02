@@ -128,7 +128,7 @@ object TrackExport {
 class ImportedTrack(val name: String?, val fixes: List<Fix>)
 
 /** [undated]: points without a time. They are left out, because an invented time would falsify the statistics. */
-class ImportResult(val tracks: List<ImportedTrack>, val undated: Int)
+class ImportResult(val tracks: List<ImportedTrack>, val undated: Int, /** Lines without any time: planned tours. */ val routes: List<ImportedTrack> = emptyList())
 
 object TrackImport {
     private const val UNKNOWN = -1f
@@ -145,20 +145,25 @@ object TrackImport {
             '{', '[' -> json(JsonReader(stream.reader()), collector)
             else -> error("Dateiformat nicht unterstützt. Möglich sind GPX, GeoJSON, KML und Google Takeout.")
         }
-        return ImportResult(collector.tracks, collector.undated)
+        return ImportResult(collector.tracks, collector.undated, if (collector.tracks.isEmpty()) collector.routes else emptyList())
     }
 
     private class Collector(val fallback: String?) {
         val tracks = mutableListOf<ImportedTrack>()
         var undated = 0
+        val routes = mutableListOf<ImportedTrack>()
+        private var plain = ArrayList<Fix>()
         fun fix(lat: Double?, lon: Double?, time: Long?, height: Double?): Fix? {
             if (lat == null || lon == null || lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
-            if (time == null) { undated++; return null }
+            if (time == null) { undated++; if (plain.size < 200_000) plain.add(Fix(plain.size.toLong(), lat, lon, UNKNOWN)); return null }
             return Fix(time, lat, lon, UNKNOWN, height?.takeIf { it.isFinite() && it in -12000.0..100000.0 })
         }
         fun add(name: String?, fixes: List<Fix>) {
+            val title = name?.trim()?.take(80)?.ifEmpty { null } ?: fallback
+            if (plain.size > 1 && fixes.isEmpty()) routes.add(ImportedTrack(title, plain))
+            plain = ArrayList()
             val sorted = fixes.distinctBy { it.time }.sortedBy { it.time }
-            if (sorted.isNotEmpty()) tracks.add(ImportedTrack(name?.trim()?.take(80)?.ifEmpty { null } ?: fallback, sorted))
+            if (sorted.isNotEmpty()) tracks.add(ImportedTrack(title, sorted))
         }
     }
 
@@ -201,11 +206,13 @@ object TrackImport {
                     "name" -> if (!inPoint && name == null) name = value
                     "ele" -> if (inPoint) height = value.toDoubleOrNull()
                     "time" -> if (inPoint) time = time(value)
-                    "trkpt", "rtept", "wpt" -> { inPoint = false; out.fix(lat, lon, time, height)?.let(fixes::add) }
+                    // Single places are no way; without a time they would only bend a tour.
+                    "wpt" -> { inPoint = false; if (time == null) out.undated++ else out.fix(lat, lon, time, height)?.let(fixes::add) }
+                    "trkpt", "rtept" -> { inPoint = false; out.fix(lat, lon, time, height)?.let(fixes::add) }
                     "when" -> times.add(time(value))
                     "coord" -> places.add(value.split(Regex("\\s+")).map { it.toDoubleOrNull() })
                     "Track" -> places.forEachIndexed { i, p -> out.fix(p.getOrNull(1), p.getOrNull(0), times.getOrNull(i), p.getOrNull(2))?.let(fixes::add) }
-                    "coordinates" -> out.undated += value.split(Regex("\\s+")).count { it.isNotEmpty() } // plain KML lines carry no time
+                    "coordinates" -> value.split(Regex("\\s+")).filter { it.isNotEmpty() }.forEach { p -> p.split(',').map { it.toDoubleOrNull() }.let { out.fix(it.getOrNull(1), it.getOrNull(0), null, null) } } // plain KML lines carry no time
                     "trk", "rte", "Placemark" -> { out.add(name, fixes); fixes = mutableListOf(); name = null }
                 }
             }

@@ -222,9 +222,10 @@ class Recorder : Service(), LocationListener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             "stop" -> { finish("Aufnahme beendet", byHand = true); return START_NOT_STICKY }
-            "live" -> { handler.post { applyLive() }; return START_STICKY }
-            "pause" -> { handler.post { hold(true) }; return START_STICKY }
-            "continue" -> { handler.post { hold(false) }; return START_STICKY }
+            // A late tap after Android ended the process falls through: the recording goes on first.
+            "live" -> if (active.value) { handler.post { applyLive() }; return START_STICKY }
+            "pause" -> if (active.value) { handler.post { hold(true) }; return START_STICKY }
+            "continue" -> if (active.value) { handler.post { hold(false) }; return START_STICKY }
         }
         // Android expects the notification right after every start, even when nothing else is possible.
         val waiting = Session.load(this)
@@ -283,6 +284,7 @@ class Recorder : Service(), LocationListener {
         saving = next.profile != Profile.PRECISION && Options(this).battery
         stored = earlier.lastOrNull()?.time ?: 0L
         cause = if (stored > 0) exitCause(this, stored) else null
+        Guide.load(this)
         sensors.countSteps(Options(this).transport)
         if (next.auto && stored == 0L) Notices.add(this, Notice("autostart:${next.track}", "Aufnahme automatisch gestartet",
             "Um ${formatClock(next.started)}. Endet nach 20 Min. an einem Ort von selbst.", "track=${next.track}", next.started))
@@ -428,6 +430,8 @@ class Recorder : Service(), LocationListener {
         val fix = Fix(location.time, location.latitude, location.longitude, location.accuracy,
             speed = if (location.hasSpeed()) location.speed.takeIf { it.isFinite() && it >= 0 } else null)
         if (!filter.usable(fix, age, lastSignal, location.provider == LocationManager.GPS_PROVIDER)) return
+        val guided = Guide.moved(this, fix)
+        guided?.let { Guide.buzz(this, it); show(true) }
         val steps = sensors.takeSteps()
         if (steps != null) walked = (walked ?: 0) + steps
         val stood = rest.seen
@@ -512,6 +516,7 @@ class Recorder : Service(), LocationListener {
         lastNotified = now
         val text = buildString {
             if (current.paused > 0) append("Pausiert seit ${formatClock(current.paused)} · ")
+            Guide.state.value?.takeIf { it.moving }?.let { append(it.text).append(" · ") }
             if (points > 0) append(formatDistance(summary.metres)).append(" · ").append(laps.last?.let { "Letzter ${if (laps.length > 1000) "mi" else "km"} ${stopwatch(it)}" } ?: "$points Punkte") else append(message.value)
             liveStatus.value.takeIf { it.isNotEmpty() }?.let { append(" · ").append(it) }
         }
@@ -566,6 +571,7 @@ class Recorder : Service(), LocationListener {
                 if (current.paused > 0) tracks.gap(current.track, Gap(current.paused, now, Gap.PAUSED))
                 Notices.mark(this, listOf("recording:${current.track}"))
             }
+            Guide.ended(this)
             if (byHand && points > 1) ended.value = current?.track
             getSystemService(NotificationManager::class.java)?.cancel(REMINDER_ID)
             if (byHand) Options(this).stopped = System.currentTimeMillis()

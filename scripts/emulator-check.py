@@ -77,6 +77,15 @@ def walk(n):
         time.sleep(1)
 
 
+def walk_back(n, side=0.0):
+    global step, lat
+    for _ in range(n):
+        step -= 1
+        lat -= 0.0003
+        adb("emu", "geo", "fix", f"{8.0 + step * 0.0002 + side:.5f}", f"{lat:.5f}", "45")
+        time.sleep(1)
+
+
 def wobble(seconds):
     """A phone that lies still while GPS wanders around it."""
     for _ in range(seconds):
@@ -277,6 +286,50 @@ picture("7b-tage")
 find("Jahresgebirge", scroll=4)
 time.sleep(3)
 picture("7c-jahresgebirge")
+
+# Follow the way back to its start, leave it, and cut the new recording.
+tap("Karte", exact=True)
+time.sleep(8)
+shell("input swipe 400 2050 400 900 300")
+tap("Diesem Weg folgen", scroll=3)
+time.sleep(4)
+tap("Richtung umkehren")
+time.sleep(4)
+picture("7d-folgen")
+tap("Aufnahme", exact=True)
+tap("Aufnahme starten", scroll=4)
+walk_back(25)
+find("Noch ")
+picture("7e-folgen-aufnahme")
+tap("Karte", exact=True)
+walk_back(12, side=0.003)
+find("neben dem Weg")
+picture("7f-neben-dem-weg")
+tap("Aufnahme", exact=True)
+tap("Beenden", exact=True)
+find("Geschafft!")
+tap("Auf der Karte", exact=True)
+time.sleep(5)
+tap("Folgen beenden")
+shell("input swipe 400 2050 400 900 300")
+time.sleep(2)
+tap("Kürzen", exact=True, scroll=12)
+a, b, c, d = find("Zieh an beiden Enden")
+shell(f"input swipe 90 {b - 70} 480 {b - 70} 800")
+time.sleep(3)
+picture("7g-kuerzen")
+before_cut = metres()
+tap("Kürzen", exact=True)
+tap("Kürzen", exact=True)
+time.sleep(4)
+picture("7g2-gekuerzt")
+print("Gekürzt:", before_cut, "->", metres())
+tap("Werkzeuge", exact=True)
+tap("Karten offline", exact=True)
+tap("Ausschnitt speichern")
+find("Gespeichert, ", wait=150)
+picture("7h-offline")
+back()
 tap("Konto", exact=True)
 time.sleep(2)
 picture("8-konto")
